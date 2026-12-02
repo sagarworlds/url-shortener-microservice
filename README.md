@@ -244,16 +244,6 @@ Each service follows the same four-folder layout:
 | Resilience | Microsoft.Extensions.Http.Resilience (Polly) |
 | Testing | xUnit, Aspire.Hosting.Testing |
 
-## Milestones
-
-| Milestone | Scope | Status |
-|-----------|-------|--------|
-| **M1** | Links + Redirect over HTTP, cache-aside with Redis | Done |
-| **M2** | Analytics service, click events over RabbitMQ, idempotent consumers | Done |
-| **M3** | Transactional outbox, event-fed Redis read model, Redirect decoupled from Links | Done |
-| **M4** | YARP gateway, Keycloak auth, per-user rate limiting, link ownership | Done |
-| **M5** | CI, container images, deployment | Not started |
-
 ## Rust Implementation (Parallel Services)
 
 Alongside the .NET services, [`rust-services/`](rust-services/README.md) provides a parallel Rust implementation (Axum, Tokio, SQLx, `redis`, `lapin`) that is wire-compatible with the .NET RabbitMQ contracts (`PascalCase`), Redis read model (`readmodel:link:{code}`), and Gateway headers (`X-User-Id` + `camelCase` HTTP JSON).
