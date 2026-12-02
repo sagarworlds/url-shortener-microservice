@@ -24,11 +24,13 @@ export class LoginComponent {
     this.loading = true;
     this.error = '';
 
-    const ok = await this.auth.login(this.username, this.password);
+    const result = await this.auth.login(this.username, this.password);
     this.loading = false;
 
-    if (ok) {
+    if (result.ok) {
       this.router.navigate(['/create']);
+    } else if (result.reason === 'service_unavailable') {
+      this.error = 'Authentication service is unavailable. Please try again in a moment.';
     } else {
       this.error = 'Invalid username or password. Please try again.';
     }
