@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use lapin::{
-    options::{BasicPublishOptions, ExchangeDeclareOptions},
+    options::{BasicPublishOptions, ConfirmSelectOptions, ExchangeDeclareOptions},
+    publisher_confirm::Confirmation,
     types::FieldTable,
     BasicProperties, Connection, ConnectionProperties, ExchangeKind,
 };
@@ -45,6 +46,11 @@ async fn dispatch_loop(
     conn: &Connection,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let channel = conn.create_channel().await?;
+    // Enable publisher confirms so `confirm.await` waits for broker Ack/Nack
+    // instead of resolving immediately to `Confirmation::NotRequested`.
+    channel
+        .confirm_select(ConfirmSelectOptions::default())
+        .await?;
     channel
         .exchange_declare(
             LINK_EVENTS_EXCHANGE,
@@ -61,8 +67,68 @@ async fn dispatch_loop(
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     loop {
         interval.tick().await;
-        if let Err(err) = dispatch_pending(pool, &channel).await {
-            error!("OutboxDispatcher poll failed: {err}");
+        if !channel.status().connected() {
+            return Err("OutboxDispatcher channel is no longer connected".into());
+        }
+        match dispatch_pending(pool, &channel).await {
+            Ok(ChannelHealth::Healthy) => {}
+            Ok(ChannelHealth::NeedsReconnect) => {
+                return Err("OutboxDispatcher channel requires reconnect".into());
+            }
+            Err(err) => {
+                error!("OutboxDispatcher poll failed: {err}");
+                if !channel.status().connected() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelHealth {
+    Healthy,
+    NeedsReconnect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmationDisposition {
+    Dispatched,
+    Retry,
+    Reconnect,
+}
+
+fn evaluate_confirmation<E: std::fmt::Display>(
+    message_id: Uuid,
+    confirmation: Result<&Confirmation, E>,
+    channel_connected: bool,
+) -> ConfirmationDisposition {
+    match confirmation {
+        Ok(Confirmation::Ack(_)) => ConfirmationDisposition::Dispatched,
+        Ok(Confirmation::Nack(returned)) => {
+            warn!(
+                "Broker nacked outbox message {message_id} (returned={})",
+                returned.is_some()
+            );
+            if channel_connected {
+                ConfirmationDisposition::Retry
+            } else {
+                ConfirmationDisposition::Reconnect
+            }
+        }
+        Ok(Confirmation::NotRequested) => {
+            warn!(
+                "Publisher confirms were not active for outbox message {message_id}; reconnecting channel"
+            );
+            ConfirmationDisposition::Reconnect
+        }
+        Err(err) => {
+            warn!("Failed publisher confirm for outbox {message_id}: {err}");
+            if channel_connected {
+                ConfirmationDisposition::Retry
+            } else {
+                ConfirmationDisposition::Reconnect
+            }
         }
     }
 }
@@ -70,7 +136,7 @@ async fn dispatch_loop(
 async fn dispatch_pending(
     pool: &PgPool,
     channel: &lapin::Channel,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<ChannelHealth, Box<dyn std::error::Error + Send + Sync>> {
     let pending = sqlx::query_as::<_, OutboxRow>(
         r#"
         SELECT id, type, payload
@@ -103,23 +169,79 @@ async fn dispatch_pending(
             )
             .await;
 
-        match publish {
-            Ok(confirm) => {
-                if let Err(err) = confirm.await {
-                    warn!("Failed publisher confirm for outbox {}: {err}", row.id);
-                    continue;
+        let confirm = match publish {
+            Ok(confirm) => confirm,
+            Err(err) => {
+                warn!("Failed to publish outbox message {}: {err}", row.id);
+                if !channel.status().connected() {
+                    return Ok(ChannelHealth::NeedsReconnect);
                 }
+                continue;
+            }
+        };
+
+        let confirmation = confirm.await;
+        match evaluate_confirmation(row.id, confirmation.as_ref(), channel.status().connected()) {
+            ConfirmationDisposition::Dispatched => {
                 sqlx::query("UPDATE outbox_messages SET dispatched_at = $1 WHERE id = $2")
                     .bind(Utc::now())
                     .bind(row.id)
                     .execute(pool)
                     .await?;
             }
-            Err(err) => {
-                warn!("Failed to publish outbox message {}: {err}", row.id);
-            }
+            ConfirmationDisposition::Retry => continue,
+            ConfirmationDisposition::Reconnect => return Ok(ChannelHealth::NeedsReconnect),
         }
     }
 
-    Ok(())
+    Ok(ChannelHealth::Healthy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval(confirmation: Result<Confirmation, &str>, connected: bool) -> ConfirmationDisposition {
+        evaluate_confirmation(Uuid::new_v4(), confirmation.as_ref(), connected)
+    }
+
+    #[test]
+    fn evaluate_confirmation_ack_marks_dispatched() {
+        assert_eq!(
+            eval(Ok(Confirmation::Ack(None)), true),
+            ConfirmationDisposition::Dispatched
+        );
+    }
+
+    #[test]
+    fn evaluate_confirmation_nack_never_marks_dispatched() {
+        assert_eq!(
+            eval(Ok(Confirmation::Nack(None)), true),
+            ConfirmationDisposition::Retry
+        );
+        assert_eq!(
+            eval(Ok(Confirmation::Nack(None)), false),
+            ConfirmationDisposition::Reconnect
+        );
+    }
+
+    #[test]
+    fn evaluate_confirmation_not_requested_triggers_reconnect() {
+        assert_eq!(
+            eval(Ok(Confirmation::NotRequested), true),
+            ConfirmationDisposition::Reconnect
+        );
+    }
+
+    #[test]
+    fn evaluate_confirmation_error_respects_channel_state() {
+        assert_eq!(
+            eval(Err("channel error"), true),
+            ConfirmationDisposition::Retry
+        );
+        assert_eq!(
+            eval(Err("channel closed"), false),
+            ConfirmationDisposition::Reconnect
+        );
+    }
 }
