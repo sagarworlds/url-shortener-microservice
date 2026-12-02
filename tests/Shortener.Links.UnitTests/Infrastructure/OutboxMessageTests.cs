@@ -14,6 +14,7 @@ public class OutboxMessageTests
         var message = OutboxMessage.For(createdEvent);
 
         Assert.Equal(createdEvent.EventId, message.Id);
+        Assert.Equal(0, message.SequenceNumber);
         Assert.Equal(nameof(LinkCreated), message.Type);
         Assert.Equal(createdEvent.OccurredAt, message.OccurredAt);
         Assert.Null(message.DispatchedAt);

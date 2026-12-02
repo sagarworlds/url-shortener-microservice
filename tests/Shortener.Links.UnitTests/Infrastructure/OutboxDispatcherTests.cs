@@ -224,18 +224,95 @@ public class OutboxDispatcherTests
         Assert.Equal(["link.created", "link.deleted"], secondChannel.PublishedRoutingKeys);
     }
 
-    private sealed class FakeOutboxSession(IReadOnlyList<OutboxMessage> store) : OutboxDispatcher.IOutboxSession
+    /// <summary>
+    /// Verifies that events created in the same clock tick (identical <c>OccurredAt</c>)
+    /// are dispatched in <see cref="OutboxMessage.SequenceNumber"/> order even when the
+    /// later event has a lexicographically smaller <see cref="OutboxMessage.Id"/>.
+    /// </summary>
+    [Fact]
+    public async Task DispatchPendingAsync_SameOccurredAtAndReverseGuidOrder_DispatchesInSequenceOrder()
     {
+        var createdId = new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        var deletedId = new Guid("00000000-0000-0000-0000-000000000001");
+        Assert.True(deletedId.CompareTo(createdId) < 0);
+
+        var created = OutboxMessage
+            .For(new LinkCreated(createdId, "myalias", "https://example.com", null, BaseTime))
+            .WithSequenceNumber(1);
+        var deleted = OutboxMessage
+            .For(new LinkDeleted(deletedId, "myalias", BaseTime))
+            .WithSequenceNumber(2);
+
+        // Pass in reverse order to prove QueryPending sorts by SequenceNumber rather than list order, OccurredAt, or Id.
+        var session = new FakeOutboxSession([deleted, created]);
+        var channel = FakeChannelProxy.Create();
+        var dispatcher = new OutboxDispatcher(
+            () => session,
+            () => FakeConnectionProxy.Create(channel.Proxy),
+            TimeProvider.System,
+            NullLogger<OutboxDispatcher>.Instance);
+
+        var channelHealthy = await dispatcher.DispatchPendingAsync(channel.Proxy, CancellationToken.None);
+
+        Assert.True(channelHealthy);
+        Assert.Equal(["link.created", "link.deleted"], channel.PublishedRoutingKeys);
+        Assert.NotNull(created.DispatchedAt);
+        Assert.NotNull(deleted.DispatchedAt);
+    }
+
+    /// <summary>
+    /// Verifies that causal <see cref="OutboxMessage.SequenceNumber"/> order wins even if
+    /// clock skew causes a later event to carry an earlier <c>OccurredAt</c> timestamp.
+    /// </summary>
+    [Fact]
+    public async Task DispatchPendingAsync_DeletedHasEarlierOccurredAtThanCreated_DispatchesInSequenceOrder()
+    {
+        var created = OutboxMessage
+            .For(new LinkCreated(Guid.NewGuid(), "myalias", "https://example.com", null, BaseTime.AddMilliseconds(5)))
+            .WithSequenceNumber(1);
+        var deleted = OutboxMessage
+            .For(new LinkDeleted(Guid.NewGuid(), "myalias", BaseTime))
+            .WithSequenceNumber(2);
+
+        var session = new FakeOutboxSession([deleted, created]);
+        var channel = FakeChannelProxy.Create();
+        var dispatcher = new OutboxDispatcher(
+            () => session,
+            () => FakeConnectionProxy.Create(channel.Proxy),
+            TimeProvider.System,
+            NullLogger<OutboxDispatcher>.Instance);
+
+        var channelHealthy = await dispatcher.DispatchPendingAsync(channel.Proxy, CancellationToken.None);
+
+        Assert.True(channelHealthy);
+        Assert.Equal(["link.created", "link.deleted"], channel.PublishedRoutingKeys);
+    }
+
+    private sealed class FakeOutboxSession : OutboxDispatcher.IOutboxSession
+    {
+        private readonly IReadOnlyList<OutboxMessage> _store;
+
+        public FakeOutboxSession(IReadOnlyList<OutboxMessage> store)
+        {
+            var nextSequence = store.Select(m => m.SequenceNumber).DefaultIfEmpty(0).Max();
+            foreach (var message in store)
+            {
+                if (message.SequenceNumber == 0)
+                {
+                    message.WithSequenceNumber(++nextSequence);
+                }
+            }
+
+            _store = store;
+        }
+
         public Exception? ThrowOnSave { get; set; }
         public int SaveChangesCount { get; private set; }
 
         public Task<IReadOnlyList<OutboxMessage>> LoadPendingAsync(int batchSize, CancellationToken cancellationToken)
         {
-            IReadOnlyList<OutboxMessage> pending = store
-                .Where(m => m.DispatchedAt is null)
-                .OrderBy(m => m.OccurredAt)
-                .ThenBy(m => m.Id)
-                .Take(batchSize)
+            IReadOnlyList<OutboxMessage> pending = OutboxDispatcher.EfOutboxSession
+                .QueryPending(_store.AsQueryable(), batchSize)
                 .ToList();
             return Task.FromResult(pending);
         }

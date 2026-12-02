@@ -43,13 +43,16 @@ public sealed class LinksDbContext(DbContextOptions<LinksDbContext> options) : D
         {
             entity.ToTable("outbox_messages");
             entity.HasKey(message => message.Id);
+            entity.Property(message => message.SequenceNumber)
+                .ValueGeneratedOnAdd()
+                .UseIdentityByDefaultColumn();
             entity.Property(message => message.Type).IsRequired();
             entity.Property(message => message.Payload).IsRequired();
             entity.Property(message => message.OccurredAt).IsRequired();
             entity.Property(message => message.DispatchedAt);
 
-            // The dispatcher's poll query is always "WHERE DispatchedAt IS NULL".
-            entity.HasIndex(message => message.DispatchedAt);
+            // The dispatcher's poll query is always "WHERE DispatchedAt IS NULL ORDER BY SequenceNumber".
+            entity.HasIndex(message => new { message.DispatchedAt, message.SequenceNumber });
         });
     }
 }
