@@ -212,6 +212,12 @@ tests/
   Shortener.Redirect.UnitTests/
   Shortener.Analytics.UnitTests/
   Shortener.IntegrationTests/       end-to-end via Aspire.Hosting.Testing
+rust-services/                      parallel Rust microservices + Docker Compose
+  crates/shortener-contracts/
+  crates/shortener-links-api/
+  crates/shortener-redirect-api/
+  crates/shortener-analytics-api/
+url-shortener-client/               Angular 22 client app
 ```
 
 Each service follows the same four-folder layout:
@@ -238,15 +244,25 @@ Each service follows the same four-folder layout:
 | Resilience | Microsoft.Extensions.Http.Resilience (Polly) |
 | Testing | xUnit, Aspire.Hosting.Testing |
 
-## Milestones
+## Rust Implementation (Parallel Services)
 
-| Milestone | Scope | Status |
-|-----------|-------|--------|
-| **M1** | Links + Redirect over HTTP, cache-aside with Redis | Done |
-| **M2** | Analytics service, click events over RabbitMQ, idempotent consumers | Done |
-| **M3** | Transactional outbox, event-fed Redis read model, Redirect decoupled from Links | Done |
-| **M4** | YARP gateway, Keycloak auth, per-user rate limiting, link ownership | Done |
-| **M5** | CI, container images, deployment | Not started |
+Alongside the .NET services, [`rust-services/`](rust-services/README.md) provides a parallel Rust implementation (Axum, Tokio, SQLx, `redis`, `lapin`) that is wire-compatible with the .NET RabbitMQ contracts (`PascalCase`), Redis read model (`readmodel:link:{code}`), and Gateway headers (`X-User-Id` + `camelCase` HTTP JSON).
+
+| Crate | Default Port | Responsibility |
+|-------|--------------|----------------|
+| `shortener-contracts` | — | Shared `LinkCreated`, `LinkDeleted`, `LinkClicked` events & `ProblemDetails` |
+| `shortener-links-api` | `5101` | `POST/GET/DELETE /links`, `POST /links/backfill`, transactional outbox poller |
+| `shortener-redirect-api` | `5102` | `GET /{code}` redirect, Redis read-model consumer, non-blocking click publisher |
+| `shortener-analytics-api` | `5103` | `GET /analytics/{code}`, idempotent click consumer, `link_owners` projection |
+
+### Run the Rust Stack with Docker
+
+```bash
+cd rust-services
+docker compose up --build -d
+```
+
+This starts PostgreSQL (`5432`, initialized with `linksdb` and `analyticsdb`), Redis (`6379`), RabbitMQ (`5672` / UI `15672`), and all three Rust services. See [`rust-services/README.md`](rust-services/README.md) for environment variables and local Cargo commands.
 
 See [docs/roadmap.md](docs/roadmap.md) for the detailed specs, "done when" criteria and experiment observations for each milestone.
 
