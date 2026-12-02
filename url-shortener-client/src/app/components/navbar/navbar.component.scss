@@ -1,0 +1,45 @@
+.navbar {
+  display: flex;
+  align-items: center;
+  padding: 0 2rem;
+  height: 60px;
+  background: #1a1a2e;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+  gap: 1.5rem;
+
+  &-brand {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #e94560;
+    text-decoration: none;
+    margin-right: auto;
+  }
+
+  &-links {
+    display: flex;
+    gap: 1.5rem;
+
+    a {
+      color: #a8b2d8;
+      text-decoration: none;
+      font-weight: 500;
+      transition: color 0.2s;
+
+      &:hover,
+      &.active {
+        color: #e94560;
+      }
+    }
+  }
+
+  &-user {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+
+    .username {
+      color: #a8b2d8;
+      font-size: 0.9rem;
+    }
+  }
+}

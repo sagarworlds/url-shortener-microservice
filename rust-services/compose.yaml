@@ -1,0 +1,92 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - rust_pgdata:/var/lib/postgresql/data
+      - ./init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  links-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["shortener-links-api"]
+    environment:
+      PORT: "5101"
+      DATABASE_URL: "postgres://postgres:postgres@postgres:5432/linksdb"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2f"
+      RUST_LOG: "shortener_links_api=info,tower_http=info"
+    ports:
+      - "5101:5101"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  redirect-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["shortener-redirect-api"]
+    environment:
+      PORT: "5102"
+      REDIS_URL: "redis://redis:6379"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2f"
+      RUST_LOG: "shortener_redirect_api=info,tower_http=info"
+    ports:
+      - "5102:5102"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  analytics-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["shortener-analytics-api"]
+    environment:
+      PORT: "5103"
+      DATABASE_URL: "postgres://postgres:postgres@postgres:5432/analyticsdb"
+      RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/%2f"
+      RUST_LOG: "shortener_analytics_api=info,tower_http=info"
+    ports:
+      - "5103:5103"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  rust_pgdata:

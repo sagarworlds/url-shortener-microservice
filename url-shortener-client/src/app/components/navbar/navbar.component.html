@@ -1,0 +1,18 @@
+<nav class="navbar">
+  <a class="navbar-brand" routerLink="/">🔗 URL Shortener</a>
+
+  <div class="navbar-links" *ngIf="auth.isLoggedIn">
+    <a routerLink="/create" routerLinkActive="active">Create</a>
+    <a routerLink="/links" routerLinkActive="active">My Links</a>
+  </div>
+
+  <div class="navbar-user">
+    <ng-container *ngIf="auth.isLoggedIn; else loginBtn">
+      <span class="username">👤 {{ auth.userName }}</span>
+      <button class="btn btn-outline" (click)="auth.logout()">Logout</button>
+    </ng-container>
+    <ng-template #loginBtn>
+      <a routerLink="/login" class="btn btn-primary">Login</a>
+    </ng-template>
+  </div>
+</nav>

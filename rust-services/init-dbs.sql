@@ -1,0 +1,2 @@
+CREATE DATABASE linksdb;
+CREATE DATABASE analyticsdb;
