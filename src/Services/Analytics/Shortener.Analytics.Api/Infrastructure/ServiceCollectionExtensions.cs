@@ -16,6 +16,8 @@ public static class ServiceCollectionExtensions
         builder.AddNpgsqlDbContext<AnalyticsDbContext>("analyticsdb");
         builder.AddRabbitMQClient("messaging");
 
+        builder.Services.AddSingleton(TimeProvider.System);
+
         builder.Services.AddScoped<EfClickStore>();
         builder.Services.AddScoped<IClickRecorder>(sp => sp.GetRequiredService<EfClickStore>());
         builder.Services.AddScoped<IClickStatsQuery>(sp => sp.GetRequiredService<EfClickStore>());
