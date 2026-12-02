@@ -1,0 +1,10 @@
+[package]
+name = "shortener-contracts"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }

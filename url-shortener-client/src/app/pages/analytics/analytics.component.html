@@ -1,0 +1,69 @@
+<div class="page">
+  <div class="page-header">
+    <a routerLink="/links" class="btn btn-ghost back-btn">← Back</a>
+    <h2>Analytics — <code>{{ code }}</code></h2>
+  </div>
+
+  <div class="state-message" *ngIf="loading">⏳ Loading analytics…</div>
+  <div class="error-banner" *ngIf="error">⚠️ {{ error }}</div>
+
+  <ng-container *ngIf="stats">
+    <!-- Summary card -->
+    <div class="summary-grid">
+      <div class="stat-card">
+        <span class="stat-value">{{ stats.totalClicks }}</span>
+        <span class="stat-label">Total Clicks</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-value">{{ stats.dailyClicks.length }}</span>
+        <span class="stat-label">Active Days</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-value">{{ peakDay?.count ?? 0 }}</span>
+        <span class="stat-label">Peak Day</span>
+      </div>
+    </div>
+
+    <!-- Bar chart -->
+    <div class="card chart-card" *ngIf="stats.dailyClicks.length > 0">
+      <h3>Daily Clicks</h3>
+      <div class="bar-chart">
+        <div class="bar-item" *ngFor="let day of stats.dailyClicks">
+          <div class="bar-wrapper">
+            <span class="bar-count">{{ day.count }}</span>
+            <div
+              class="bar"
+              [style.height.%]="barHeight(day.count)"
+              [title]="day.date + ': ' + day.count + ' clicks'"
+            ></div>
+          </div>
+          <span class="bar-label">{{ day.date | date:'MM/dd' }}</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Table -->
+    <div class="card" *ngIf="stats.dailyClicks.length > 0">
+      <h3>Daily Breakdown</h3>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Clicks</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let day of stats.dailyClicks">
+            <td>{{ day.date | date:'mediumDate' }}</td>
+            <td>{{ day.count }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- No data -->
+    <div class="state-message" *ngIf="stats.dailyClicks.length === 0">
+      📭 No clicks recorded yet for this link.
+    </div>
+  </ng-container>
+</div>

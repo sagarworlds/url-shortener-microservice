@@ -1,0 +1,61 @@
+<div class="page">
+  <div class="page-header">
+    <h2>My Links</h2>
+    <a routerLink="/create" class="btn btn-primary">+ New Link</a>
+  </div>
+
+  <!-- Lookup bar -->
+  <div class="lookup-bar">
+    <input
+      type="text"
+      [(ngModel)]="lookupCode"
+      placeholder="Lookup link by short code…"
+      class="form-control"
+      (keydown.enter)="lookup()"
+    />
+    <button class="btn btn-outline" (click)="lookup()" [disabled]="!lookupCode">
+      Search
+    </button>
+  </div>
+
+  <!-- Loading -->
+  <div class="state-message" *ngIf="loading">⏳ Loading…</div>
+  <div class="error-banner" *ngIf="error">⚠️ {{ error }}</div>
+
+  <!-- Looked-up link -->
+  <div class="card link-card" *ngIf="lookedUpLink">
+    <div class="link-info">
+      <a [href]="lookedUpLink.shortUrl" target="_blank" class="short-url">
+        {{ lookedUpLink.shortUrl }}
+      </a>
+      <span class="dest">→ {{ lookedUpLink.url }}</span>
+      <span class="expires" *ngIf="lookedUpLink.expiresAt">
+        Expires {{ lookedUpLink.expiresAt | date:'shortDate' }}
+      </span>
+    </div>
+    <div class="link-actions">
+      <a [routerLink]="['/analytics', lookedUpLink.code]" class="btn btn-sm btn-outline">📊 Analytics</a>
+      <button class="btn btn-sm btn-danger" (click)="confirmDelete(lookedUpLink.code)">🗑 Delete</button>
+    </div>
+  </div>
+
+  <!-- Delete confirmation dialog -->
+  <div class="overlay" *ngIf="deleteCode">
+    <div class="dialog">
+      <h3>Delete Link?</h3>
+      <p>Are you sure you want to delete <code>{{ deleteCode }}</code>? This cannot be undone.</p>
+      <div class="dialog-actions">
+        <button class="btn btn-danger" (click)="doDelete()" [disabled]="deleting">
+          {{ deleting ? 'Deleting…' : 'Yes, Delete' }}
+        </button>
+        <button class="btn btn-ghost" (click)="cancelDelete()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Empty state -->
+  <div class="state-message empty" *ngIf="!loading && !lookedUpLink && !error">
+    <p>🔍 Search for a link by its short code above.</p>
+    <p>Or <a routerLink="/create">create a new one</a>.</p>
+  </div>
+</div>

@@ -1,0 +1,105 @@
+.page {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 2rem;
+
+  h2 {
+    font-size: 1.8rem;
+    color: #ccd6f6;
+    margin-bottom: 1.5rem;
+  }
+}
+
+.form-group {
+  margin-bottom: 1.25rem;
+
+  label {
+    display: block;
+    margin-bottom: 0.4rem;
+    font-size: 0.9rem;
+    color: #a8b2d8;
+    font-weight: 500;
+
+    .optional {
+      color: #8892b0;
+      font-weight: 400;
+      font-size: 0.8rem;
+    }
+  }
+}
+
+.error-banner {
+  background: rgba(233, 69, 96, 0.15);
+  border: 1px solid rgba(233, 69, 96, 0.4);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  color: #e94560;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+}
+
+.result-card {
+  margin-top: 2rem;
+
+  h3 {
+    color: #64ffda;
+    margin-bottom: 1.25rem;
+  }
+
+  .result-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid #0f3460;
+
+    &:last-of-type {
+      border-bottom: none;
+    }
+
+    .label {
+      min-width: 100px;
+      color: #8892b0;
+      font-size: 0.85rem;
+      font-weight: 500;
+    }
+
+    .result-value {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .short-url {
+      color: #64ffda;
+      font-weight: 600;
+      text-decoration: none;
+      &:hover { text-decoration: underline; }
+    }
+
+    .dest-url {
+      color: #a8b2d8;
+      font-size: 0.85rem;
+      text-decoration: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 300px;
+      &:hover { text-decoration: underline; }
+    }
+
+    code {
+      background: #0f3460;
+      padding: 0.2rem 0.5rem;
+      border-radius: 4px;
+      font-family: monospace;
+      color: #e94560;
+    }
+  }
+
+  .result-actions {
+    display: flex;
+    gap: 1rem;
+    margin-top: 1.25rem;
+  }
+}

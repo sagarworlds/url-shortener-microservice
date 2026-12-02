@@ -1,0 +1,229 @@
+:host {
+  display: block;
+  height: calc(100vh - 60px);
+}
+
+.login-layout {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 100%;
+
+  @media (max-width: 768px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Left branding panel ── */
+.left-panel {
+  background: linear-gradient(145deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 4rem 3.5rem;
+  border-right: 1px solid #0f3460;
+
+  @media (max-width: 768px) { display: none; }
+
+  .brand {
+    margin-bottom: 3rem;
+
+    .logo {
+      font-size: 4rem;
+      margin-bottom: 1rem;
+      filter: drop-shadow(0 0 20px rgba(233, 69, 96, 0.5));
+    }
+
+    h1 {
+      font-size: 2.5rem;
+      font-weight: 800;
+      color: #fff;
+      margin-bottom: 0.75rem;
+    }
+
+    p {
+      color: #a8b2d8;
+      font-size: 1.1rem;
+      line-height: 1.6;
+    }
+  }
+
+  .features {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+
+    li {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      color: #ccd6f6;
+      font-size: 0.95rem;
+
+      .icon {
+        font-size: 1.2rem;
+        width: 2rem;
+        text-align: center;
+      }
+    }
+  }
+}
+
+/* ── Right login panel ── */
+.right-panel {
+  background: #0a0e1a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 400px;
+
+  .login-header {
+    text-align: center;
+    margin-bottom: 2rem;
+
+    .kc-badge {
+      display: inline-block;
+      background: #16213e;
+      border: 1px solid #0f3460;
+      color: #64ffda;
+      font-size: 0.78rem;
+      padding: 0.25rem 0.75rem;
+      border-radius: 20px;
+      margin-bottom: 1rem;
+      letter-spacing: 0.04em;
+    }
+
+    h2 {
+      font-size: 2rem;
+      font-weight: 700;
+      color: #ccd6f6;
+      margin-bottom: 0.4rem;
+    }
+
+    p {
+      color: #8892b0;
+      font-size: 0.9rem;
+    }
+  }
+}
+
+/* ── Form ── */
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  margin-bottom: 1.5rem;
+
+  .form-group {
+    label {
+      display: block;
+      margin-bottom: 0.4rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #a8b2d8;
+    }
+  }
+
+  .password-wrapper {
+    position: relative;
+
+    .form-control {
+      padding-right: 3rem;
+    }
+
+    .toggle-pw {
+      position: absolute;
+      right: 0.75rem;
+      top: 50%;
+      transform: translateY(-50%);
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-size: 1rem;
+      line-height: 1;
+      padding: 0;
+    }
+  }
+
+  .form-control.has-error {
+    border-color: #e94560;
+  }
+
+  .error-banner {
+    background: rgba(233, 69, 96, 0.12);
+    border: 1px solid rgba(233, 69, 96, 0.4);
+    border-radius: 8px;
+    padding: 0.7rem 1rem;
+    color: #e94560;
+    font-size: 0.875rem;
+  }
+}
+
+/* ── Sign-in button ── */
+.btn-signin {
+  width: 100%;
+  padding: 0.85rem;
+  background: #e94560;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  letter-spacing: 0.02em;
+  transition: background 0.2s, box-shadow 0.2s, transform 0.1s;
+  box-shadow: 0 4px 20px rgba(233, 69, 96, 0.3);
+
+  &:hover:not(:disabled) {
+    background: #c23152;
+    box-shadow: 0 6px 28px rgba(233, 69, 96, 0.45);
+  }
+
+  &:active:not(:disabled) { transform: scale(0.98); }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+/* ── Quick-fill chips ── */
+.quick-login {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  background: #16213e;
+  border: 1px solid #0f3460;
+  border-radius: 10px;
+
+  .ql-label {
+    color: #8892b0;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-right: auto;
+  }
+
+  .ql-chip {
+    background: #0f3460;
+    border: 1px solid rgba(100, 255, 218, 0.2);
+    border-radius: 20px;
+    color: #64ffda;
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0.3rem 0.85rem;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+
+    &:hover {
+      background: rgba(100, 255, 218, 0.1);
+      border-color: #64ffda;
+    }
+  }
+}

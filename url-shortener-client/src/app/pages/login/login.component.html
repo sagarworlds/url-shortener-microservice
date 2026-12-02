@@ -1,0 +1,89 @@
+<div class="login-layout">
+
+  <!-- Left branding panel -->
+  <div class="left-panel">
+    <div class="brand">
+      <div class="logo">🔗</div>
+      <h1>URL Shortener</h1>
+      <p>Create, manage, and track your short links in one place.</p>
+    </div>
+    <ul class="features">
+      <li><span class="icon">⚡</span> Sub-millisecond redirects via Redis</li>
+      <li><span class="icon">📊</span> Daily click analytics per link</li>
+      <li><span class="icon">🔒</span> Secure, owner-scoped links</li>
+      <li><span class="icon">✂️</span> Custom aliases &amp; expiry dates</li>
+    </ul>
+  </div>
+
+  <!-- Right login panel -->
+  <div class="right-panel">
+    <div class="login-card">
+
+      <div class="login-header">
+        <div class="kc-badge">🔑 Keycloak</div>
+        <h2>Sign in</h2>
+        <p>Enter your credentials to continue</p>
+      </div>
+
+      <form (ngSubmit)="submit()" #f="ngForm" class="login-form">
+
+        <div class="form-group">
+          <label for="username">Username</label>
+          <input
+            id="username"
+            type="text"
+            name="username"
+            [(ngModel)]="username"
+            required
+            autocomplete="username"
+            placeholder="e.g. alice"
+            class="form-control"
+            [class.has-error]="error"
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="password">Password</label>
+          <div class="password-wrapper">
+            <input
+              id="password"
+              [type]="showPassword ? 'text' : 'password'"
+              name="password"
+              [(ngModel)]="password"
+              required
+              autocomplete="current-password"
+              placeholder="••••••••"
+              class="form-control"
+              [class.has-error]="error"
+            />
+            <button type="button" class="toggle-pw" (click)="showPassword = !showPassword">
+              {{ showPassword ? '🙈' : '👁️' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="error-banner" *ngIf="error">
+          ⚠️ {{ error }}
+        </div>
+
+        <button
+          type="submit"
+          class="btn-signin"
+          [disabled]="loading || !f.valid"
+        >
+          <span *ngIf="!loading">Sign In</span>
+          <span *ngIf="loading" class="spinner">⏳ Signing in…</span>
+        </button>
+
+      </form>
+
+      <div class="quick-login">
+        <span class="ql-label">Quick fill</span>
+        <button type="button" class="ql-chip" (click)="quickFill('alice', 'alice')">alice</button>
+        <button type="button" class="ql-chip" (click)="quickFill('bob', 'bob')">bob</button>
+      </div>
+
+    </div>
+  </div>
+
+</div>

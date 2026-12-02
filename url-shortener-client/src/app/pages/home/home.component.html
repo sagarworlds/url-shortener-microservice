@@ -1,0 +1,33 @@
+<div class="page-center">
+  <div class="hero">
+    <h1>🔗 URL Shortener</h1>
+    <p class="subtitle">Shorten, share, and track your links with ease</p>
+    <div class="cta-buttons" *ngIf="!auth.isLoggedIn">
+      <a routerLink="/login" class="btn btn-primary btn-lg">
+        Get Started — Login
+      </a>
+    </div>
+    <div class="cta-buttons" *ngIf="auth.isLoggedIn">
+      <a routerLink="/create" class="btn btn-primary btn-lg">Create a Short Link</a>
+      <a routerLink="/links" class="btn btn-outline btn-lg">My Links</a>
+    </div>
+  </div>
+
+  <div class="features">
+    <div class="feature-card">
+      <span class="icon">⚡</span>
+      <h3>Fast Redirects</h3>
+      <p>Redis-cached lookups for sub-millisecond redirect performance.</p>
+    </div>
+    <div class="feature-card">
+      <span class="icon">📊</span>
+      <h3>Click Analytics</h3>
+      <p>Track daily click counts for every link you create.</p>
+    </div>
+    <div class="feature-card">
+      <span class="icon">🔒</span>
+      <h3>Secure</h3>
+      <p>All links are owner-scoped. Only you can manage your links.</p>
+    </div>
+  </div>
+</div>
