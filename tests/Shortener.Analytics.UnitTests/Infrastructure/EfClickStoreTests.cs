@@ -173,6 +173,25 @@ public class EfClickStoreTests
         Assert.Equal(1, storage.GetCount("aB3xY9z", new DateOnly(2026, 5, 2)));
     }
 
+    [Theory]
+    [InlineData("2026-05-02T05:30:00+05:30")]
+    [InlineData("2026-05-01T23:30:00-02:00")]
+    public async Task TryRecordAsync_NonUtcOccurredAt_StoresProcessedAtInUtcPreservingInstant(string occurredAtText)
+    {
+        var storage = new FakeClickStorage();
+        var store = EfClickStore.Create(storage);
+        var offsetOccurredAt = DateTimeOffset.Parse(occurredAtText);
+        var clickEvent = new LinkClicked(Guid.NewGuid(), "aB3xY9z", offsetOccurredAt, null);
+
+        var recorded = await store.TryRecordAsync(clickEvent, CancellationToken.None);
+        var processedAt = storage.GetProcessedAt(clickEvent.EventId);
+
+        Assert.True(recorded);
+        Assert.NotNull(processedAt);
+        Assert.Equal(TimeSpan.Zero, processedAt.Value.Offset);
+        Assert.Equal(offsetOccurredAt.ToUniversalTime(), processedAt.Value);
+    }
+
     [Fact]
     public async Task GetStatsAsync_AggregatesDailyCountsAndTotal()
     {
@@ -208,6 +227,7 @@ public class EfClickStoreTests
     {
         private readonly Lock _gate = new();
         private readonly HashSet<Guid> _processedEvents = [];
+        private readonly Dictionary<Guid, DateTimeOffset> _processedTimestamps = [];
         private readonly Dictionary<(string Code, DateOnly Date), int> _dailyCounts = [];
         private readonly AsyncLocal<PendingTransaction?> _currentTransaction = new();
         private int _upsertCallCount;
@@ -220,6 +240,14 @@ public class EfClickStoreTests
                 {
                     return _processedEvents.ToHashSet();
                 }
+            }
+        }
+
+        public DateTimeOffset? GetProcessedAt(Guid eventId)
+        {
+            lock (_gate)
+            {
+                return _processedTimestamps.TryGetValue(eventId, out var processedAt) ? processedAt : null;
             }
         }
 
@@ -243,12 +271,14 @@ public class EfClickStoreTests
 
                 lock (_gate)
                 {
-                    foreach (var eventId in tx.StagedEvents)
+                    foreach (var processedEvent in tx.StagedEvents)
                     {
-                        if (!_processedEvents.Add(eventId))
+                        if (!_processedEvents.Add(processedEvent.EventId))
                         {
                             throw CreateUniqueViolationException(EfClickStore.ProcessedEventsPrimaryKey);
                         }
+
+                        _processedTimestamps[processedEvent.EventId] = processedEvent.ProcessedAt;
                     }
 
                     foreach (var (key, delta) in tx.StagedIncrements)
@@ -274,13 +304,14 @@ public class EfClickStoreTests
 
             lock (_gate)
             {
-                if (_processedEvents.Contains(processedEvent.EventId) || tx.StagedEvents.Contains(processedEvent.EventId))
+                if (_processedEvents.Contains(processedEvent.EventId) ||
+                    tx.StagedEvents.Any(e => e.EventId == processedEvent.EventId))
                 {
                     throw CreateUniqueViolationException(EfClickStore.ProcessedEventsPrimaryKey);
                 }
             }
 
-            tx.StagedEvents.Add(processedEvent.EventId);
+            tx.StagedEvents.Add(processedEvent);
             return Task.CompletedTask;
         }
 
@@ -328,7 +359,7 @@ public class EfClickStoreTests
 
         private sealed class PendingTransaction
         {
-            public List<Guid> StagedEvents { get; } = [];
+            public List<ProcessedEvent> StagedEvents { get; } = [];
             public Dictionary<(string Code, DateOnly Date), int> StagedIncrements { get; } = [];
         }
     }

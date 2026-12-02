@@ -16,7 +16,7 @@ internal sealed class OutboxMessage
         Id = id;
         Type = type;
         Payload = payload;
-        OccurredAt = occurredAt;
+        OccurredAt = occurredAt.ToUniversalTime();
     }
 
     /// <summary>The id of the event this row carries (its own <c>EventId</c>).</summary>
@@ -50,8 +50,8 @@ internal sealed class OutboxMessage
         new(deletedEvent.EventId, nameof(LinkDeleted), JsonSerializer.Serialize(deletedEvent), deletedEvent.OccurredAt);
 
     /// <summary>Marks this row as successfully published.</summary>
-    /// <param name="dispatchedAt">When it was published.</param>
-    public void MarkDispatched(DateTimeOffset dispatchedAt) => DispatchedAt = dispatchedAt;
+    /// <param name="dispatchedAt">When it was published (normalized to UTC).</param>
+    public void MarkDispatched(DateTimeOffset dispatchedAt) => DispatchedAt = dispatchedAt.ToUniversalTime();
 
     /// <summary>Assigns a sequence number in unit tests that bypass database identity generation.</summary>
     /// <param name="sequenceNumber">The monotonic sequence number.</param>

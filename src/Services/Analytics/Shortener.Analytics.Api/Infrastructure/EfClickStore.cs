@@ -32,7 +32,7 @@ public sealed class EfClickStore : IClickRecorder, IClickStatsQuery
     public async Task<bool> TryRecordAsync(LinkClicked clickEvent, CancellationToken cancellationToken)
     {
         var date = DateOnly.FromDateTime(clickEvent.OccurredAt.UtcDateTime);
-        var processedEvent = new ProcessedEvent(clickEvent.EventId, clickEvent.OccurredAt);
+        var processedEvent = new ProcessedEvent(clickEvent.EventId, clickEvent.OccurredAt.ToUniversalTime());
 
         try
         {

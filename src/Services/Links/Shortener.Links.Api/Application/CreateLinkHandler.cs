@@ -57,7 +57,13 @@ public sealed class CreateLinkHandler(
     }
 
     private Link CreateLink(ShortCode code, DestinationUrl url, CreateLinkRequest request) =>
-        new(Guid.NewGuid(), code, url, timeProvider.GetUtcNow(), request.ExpiresAt, request.OwnerId);
+        new(
+            Guid.NewGuid(),
+            code,
+            url,
+            timeProvider.GetUtcNow(),
+            request.ExpiresAt?.ToUniversalTime(),
+            request.OwnerId);
 
     private static LinkCreated CreatedEventFor(Link link) =>
         new(Guid.NewGuid(), link.Code.Value, link.DestinationUrl.Value.ToString(), link.ExpiresAt, link.CreatedAt, link.OwnerId);
