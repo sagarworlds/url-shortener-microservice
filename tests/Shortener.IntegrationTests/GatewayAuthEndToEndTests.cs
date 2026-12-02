@@ -100,9 +100,44 @@ public class GatewayAuthEndToEndTests(GatewayFixture fixture) : IClassFixture<Ga
     }
 
     [Fact]
+    public async Task GetAndDeleteLink_ForOtherUsersLink_Returns404()
+    {
+        var aliceToken = await fixture.GetTokenAsync("alice", "alice");
+        var bobToken = await fixture.GetTokenAsync("bob", "bob");
+
+        using var aliceClient = fixture.App.CreateHttpClient("gateway");
+        aliceClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", aliceToken);
+
+        using var createResponse = await aliceClient.PostAsJsonAsync(
+            "/api/links",
+            new { url = "https://example.com/alice-owned-link" },
+            fixture.CancellationToken);
+        createResponse.EnsureSuccessStatusCode();
+        var created = await createResponse.Content.ReadFromJsonAsync<CreatedLink>(fixture.CancellationToken);
+        Assert.NotNull(created);
+
+        using var bobClient = fixture.App.CreateHttpClient("gateway");
+        bobClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bobToken);
+
+        using var bobGet = await bobClient.GetAsync($"/api/links/{created!.Code}", fixture.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, bobGet.StatusCode);
+
+        using var bobDelete = await bobClient.DeleteAsync($"/api/links/{created.Code}", fixture.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, bobDelete.StatusCode);
+
+        // Alice still owns and can read/delete her link.
+        using var aliceGet = await aliceClient.GetAsync($"/api/links/{created.Code}", fixture.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, aliceGet.StatusCode);
+
+        using var aliceDelete = await aliceClient.DeleteAsync($"/api/links/{created.Code}", fixture.CancellationToken);
+        Assert.Equal(HttpStatusCode.NoContent, aliceDelete.StatusCode);
+    }
+
+    [Fact]
     public async Task PostLinks_BurstExceedsLimit_Returns429()
     {
         var aliceToken = await fixture.GetTokenAsync("alice", "alice");
+        var bobToken = await fixture.GetTokenAsync("bob", "bob");
 
         using var gatewayClient = fixture.App.CreateHttpClient("gateway");
         gatewayClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", aliceToken);
@@ -118,6 +153,15 @@ public class GatewayAuthEndToEndTests(GatewayFixture fixture) : IClassFixture<Ga
         }
 
         Assert.Contains(HttpStatusCode.TooManyRequests, statusCodes);
+
+        // Alice hitting her rate limit must not exhaust Bob's bucket.
+        using var bobClient = fixture.App.CreateHttpClient("gateway");
+        bobClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bobToken);
+        using var bobResponse = await bobClient.PostAsJsonAsync(
+            "/api/links",
+            new { url = $"https://example.com/bob-rate-{Guid.NewGuid()}" },
+            fixture.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, bobResponse.StatusCode);
     }
 
     private static async Task PollForRedirectAsync(
