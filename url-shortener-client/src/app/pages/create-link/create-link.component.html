@@ -35,15 +35,18 @@
         type="datetime-local"
         name="expiresAt"
         [(ngModel)]="form.expiresAt"
+        [min]="minExpiresAt"
         class="form-control"
+        [attr.aria-invalid]="expiresAtError ? 'true' : null"
       />
+      <div class="field-error" *ngIf="expiresAtError">{{ expiresAtError }}</div>
     </div>
 
     <div class="error-banner" *ngIf="error">
       ⚠️ {{ error }}
     </div>
 
-    <button type="submit" class="btn btn-primary" [disabled]="loading || !f.valid">
+    <button type="submit" class="btn btn-primary" [disabled]="loading || !f.valid || !!expiresAtError">
       <span *ngIf="!loading">Shorten URL</span>
       <span *ngIf="loading">Creating…</span>
     </button>
