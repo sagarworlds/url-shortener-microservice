@@ -28,6 +28,12 @@
   }
 }
 
+.field-error {
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
+  color: #e94560;
+}
+
 .error-banner {
   background: rgba(233, 69, 96, 0.15);
   border: 1px solid rgba(233, 69, 96, 0.4);
@@ -36,12 +42,6 @@
   color: #e94560;
   margin-bottom: 1rem;
   font-size: 0.9rem;
-}
-
-.field-error {
-  margin-top: 0.4rem;
-  color: #e94560;
-  font-size: 0.85rem;
 }
 
 .result-card {
