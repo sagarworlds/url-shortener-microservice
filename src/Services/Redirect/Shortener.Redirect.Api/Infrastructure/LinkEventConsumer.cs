@@ -14,11 +14,7 @@ namespace Shortener.Redirect.Api.Infrastructure;
 /// idempotently here too, since Links (the producer) may not have started
 /// first.
 /// </summary>
-internal sealed class LinkEventConsumer(
-    IConnection connection,
-    IReadModelStore readModelStore,
-    TimeProvider timeProvider,
-    ILogger<LinkEventConsumer> logger) : BackgroundService
+internal sealed class LinkEventConsumer : BackgroundService
 {
     private const string ExchangeName = "link-events";
     private const string CreatedRoutingKey = "link.created";
@@ -28,11 +24,48 @@ internal sealed class LinkEventConsumer(
     private const string DeadLetterQueueName = "link-events.redirect.dead-letter";
     private const ushort PrefetchCount = 10;
 
-    /// <inheritdoc />
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+    private readonly Func<IConnection> _connectionFactory;
+    private readonly IReadModelStore _readModelStore;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<LinkEventConsumer> _logger;
 
+    public LinkEventConsumer(
+        IServiceProvider serviceProvider,
+        IReadModelStore readModelStore,
+        TimeProvider timeProvider,
+        ILogger<LinkEventConsumer> logger)
+        : this(
+            serviceProvider.GetRequiredService<IConnection>,
+            readModelStore,
+            timeProvider,
+            logger)
+    {
+    }
+
+    internal LinkEventConsumer(
+        Func<IConnection> connectionFactory,
+        IReadModelStore readModelStore,
+        TimeProvider timeProvider,
+        ILogger<LinkEventConsumer> logger)
+    {
+        _connectionFactory = connectionFactory;
+        _readModelStore = readModelStore;
+        _timeProvider = timeProvider;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        RabbitMqChannelResilience.RunConsumerAsync(
+            _connectionFactory,
+            ConfigureConsumerAsync,
+            _timeProvider,
+            _logger,
+            nameof(LinkEventConsumer),
+            stoppingToken);
+
+    private async Task ConfigureConsumerAsync(IChannel channel, CancellationToken stoppingToken)
+    {
         await channel.ExchangeDeclareAsync(
             ExchangeName,
             ExchangeType.Direct,
@@ -75,9 +108,6 @@ internal sealed class LinkEventConsumer(
         consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, delivery, stoppingToken);
 
         await channel.BasicConsumeAsync(QueueName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
-
-        // Keep the channel and consumer alive until the host shuts down.
-        await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
     }
 
     private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
@@ -103,7 +133,7 @@ internal sealed class LinkEventConsumer(
                 {
                     var deletedEvent = JsonSerializer.Deserialize<LinkDeleted>(delivery.Body.Span)
                         ?? throw new InvalidOperationException("Message body deserialized to null.");
-                    await readModelStore.DeleteAsync(deletedEvent.Code, stoppingToken);
+                    await _readModelStore.DeleteAsync(deletedEvent.Code, stoppingToken);
                     break;
                 }
 
@@ -113,10 +143,24 @@ internal sealed class LinkEventConsumer(
 
             await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to process link event; dead-lettering delivery {DeliveryTag}", delivery.DeliveryTag);
-            await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, cancellationToken: stoppingToken);
+            _logger.LogWarning(ex, "Failed to process link event; dead-lettering delivery {DeliveryTag}", delivery.DeliveryTag);
+            try
+            {
+                if (channel.IsOpen)
+                {
+                    await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, cancellationToken: stoppingToken);
+                }
+            }
+            catch (Exception nackEx) when (!stoppingToken.IsCancellationRequested && RabbitMqChannelResilience.IsTransientException(nackEx))
+            {
+                _logger.LogWarning(nackEx, "Failed to dead-letter delivery {DeliveryTag} because RabbitMQ channel is unavailable", delivery.DeliveryTag);
+            }
         }
     }
 
@@ -124,7 +168,7 @@ internal sealed class LinkEventConsumer(
     {
         if (createdEvent.ExpiresAt is { } expiresAt)
         {
-            var ttl = expiresAt - timeProvider.GetUtcNow();
+            var ttl = expiresAt - _timeProvider.GetUtcNow();
             if (ttl <= TimeSpan.Zero)
             {
                 // Already expired (e.g. a backfilled old link) — never valid,
@@ -132,10 +176,10 @@ internal sealed class LinkEventConsumer(
                 return;
             }
 
-            await readModelStore.SetAsync(createdEvent.Code, createdEvent.Url, ttl, stoppingToken);
+            await _readModelStore.SetAsync(createdEvent.Code, createdEvent.Url, ttl, stoppingToken);
             return;
         }
 
-        await readModelStore.SetAsync(createdEvent.Code, createdEvent.Url, null, stoppingToken);
+        await _readModelStore.SetAsync(createdEvent.Code, createdEvent.Url, null, stoppingToken);
     }
 }

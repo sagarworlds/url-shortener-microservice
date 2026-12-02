@@ -12,10 +12,7 @@ namespace Shortener.Analytics.Api.Infrastructure;
 /// <c>link_owners</c> projection. This lets Analytics enforce ownership
 /// checks without crossing the database-per-service boundary.
 /// </summary>
-internal sealed class LinkOwnerEventConsumer(
-    IConnection connection,
-    IServiceScopeFactory scopeFactory,
-    ILogger<LinkOwnerEventConsumer> logger) : BackgroundService
+internal sealed class LinkOwnerEventConsumer : BackgroundService
 {
     private const string ExchangeName = "link-events";
     private const string CreatedRoutingKey = "link.created";
@@ -25,11 +22,48 @@ internal sealed class LinkOwnerEventConsumer(
     private const string DeadLetterQueueName = "link-events.analytics.dead-letter";
     private const ushort PrefetchCount = 10;
 
-    /// <inheritdoc />
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+    private readonly Func<IConnection> _connectionFactory;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<LinkOwnerEventConsumer> _logger;
 
+    public LinkOwnerEventConsumer(
+        IServiceProvider serviceProvider,
+        IServiceScopeFactory scopeFactory,
+        TimeProvider timeProvider,
+        ILogger<LinkOwnerEventConsumer> logger)
+        : this(
+            serviceProvider.GetRequiredService<IConnection>,
+            scopeFactory,
+            timeProvider,
+            logger)
+    {
+    }
+
+    internal LinkOwnerEventConsumer(
+        Func<IConnection> connectionFactory,
+        IServiceScopeFactory scopeFactory,
+        TimeProvider timeProvider,
+        ILogger<LinkOwnerEventConsumer> logger)
+    {
+        _connectionFactory = connectionFactory;
+        _scopeFactory = scopeFactory;
+        _timeProvider = timeProvider;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        RabbitMqChannelResilience.RunConsumerAsync(
+            _connectionFactory,
+            ConfigureConsumerAsync,
+            _timeProvider,
+            _logger,
+            nameof(LinkOwnerEventConsumer),
+            stoppingToken);
+
+    private async Task ConfigureConsumerAsync(IChannel channel, CancellationToken stoppingToken)
+    {
         await channel.ExchangeDeclareAsync(
             ExchangeName,
             ExchangeType.Direct,
@@ -72,8 +106,6 @@ internal sealed class LinkOwnerEventConsumer(
         consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, delivery, stoppingToken);
 
         await channel.BasicConsumeAsync(QueueName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
-
-        await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
     }
 
     private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
@@ -89,7 +121,7 @@ internal sealed class LinkOwnerEventConsumer(
 
                     if (createdEvent.OwnerId is not null)
                     {
-                        using var scope = scopeFactory.CreateScope();
+                        using var scope = _scopeFactory.CreateScope();
                         var store = scope.ServiceProvider.GetRequiredService<ILinkOwnerStore>();
                         await store.SetOwnerAsync(createdEvent.Code, createdEvent.OwnerId, stoppingToken);
                     }
@@ -102,7 +134,7 @@ internal sealed class LinkOwnerEventConsumer(
                     var deletedEvent = JsonSerializer.Deserialize<LinkDeleted>(delivery.Body.Span)
                         ?? throw new InvalidOperationException("Message body deserialized to null.");
 
-                    using var scope = scopeFactory.CreateScope();
+                    using var scope = _scopeFactory.CreateScope();
                     var store = scope.ServiceProvider.GetRequiredService<ILinkOwnerStore>();
                     await store.RemoveOwnerAsync(deletedEvent.Code, stoppingToken);
                     break;
@@ -114,10 +146,24 @@ internal sealed class LinkOwnerEventConsumer(
 
             await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to process link owner event; dead-lettering delivery {DeliveryTag}", delivery.DeliveryTag);
-            await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, cancellationToken: stoppingToken);
+            _logger.LogWarning(ex, "Failed to process link owner event; dead-lettering delivery {DeliveryTag}", delivery.DeliveryTag);
+            try
+            {
+                if (channel.IsOpen)
+                {
+                    await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, cancellationToken: stoppingToken);
+                }
+            }
+            catch (Exception nackEx) when (!stoppingToken.IsCancellationRequested && RabbitMqChannelResilience.IsTransientException(nackEx))
+            {
+                _logger.LogWarning(nackEx, "Failed to dead-letter delivery {DeliveryTag} because RabbitMQ channel is unavailable", delivery.DeliveryTag);
+            }
         }
     }
 }

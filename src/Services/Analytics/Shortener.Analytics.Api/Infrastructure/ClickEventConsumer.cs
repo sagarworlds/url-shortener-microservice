@@ -13,10 +13,7 @@ namespace Shortener.Analytics.Api.Infrastructure;
 /// declared idempotently here too, since Redirect (the producer) may not
 /// have started first.
 /// </summary>
-public sealed class ClickEventConsumer(
-    IConnection connection,
-    IServiceScopeFactory scopeFactory,
-    ILogger<ClickEventConsumer> logger) : BackgroundService
+public sealed class ClickEventConsumer : BackgroundService
 {
     private const string ExchangeName = "link-clicks";
     private const string RoutingKey = "link.clicked";
@@ -25,11 +22,58 @@ public sealed class ClickEventConsumer(
     private const string DeadLetterQueueName = "link-clicks.analytics.dead-letter";
     private const ushort PrefetchCount = 10;
 
-    /// <inheritdoc />
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+    private readonly Func<IConnection> _connectionFactory;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<ClickEventConsumer> _logger;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ClickEventConsumer"/> class.
+    /// </summary>
+    /// <param name="serviceProvider">
+    /// Resolves <see cref="IConnection"/> lazily inside <see cref="ExecuteAsync"/>
+    /// so an unavailable RabbitMQ broker at startup never blocks or crashes the host.
+    /// </param>
+    /// <param name="scopeFactory">Creates DI scopes for resolving <see cref="RecordClickHandler"/>.</param>
+    /// <param name="timeProvider">Provides retry delays when reconnecting to RabbitMQ.</param>
+    /// <param name="logger">Records delivery processing and broker recovery diagnostics.</param>
+    public ClickEventConsumer(
+        IServiceProvider serviceProvider,
+        IServiceScopeFactory scopeFactory,
+        TimeProvider timeProvider,
+        ILogger<ClickEventConsumer> logger)
+        : this(
+            serviceProvider.GetRequiredService<IConnection>,
+            scopeFactory,
+            timeProvider,
+            logger)
+    {
+    }
+
+    internal ClickEventConsumer(
+        Func<IConnection> connectionFactory,
+        IServiceScopeFactory scopeFactory,
+        TimeProvider timeProvider,
+        ILogger<ClickEventConsumer> logger)
+    {
+        _connectionFactory = connectionFactory;
+        _scopeFactory = scopeFactory;
+        _timeProvider = timeProvider;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        RabbitMqChannelResilience.RunConsumerAsync(
+            _connectionFactory,
+            ConfigureConsumerAsync,
+            _timeProvider,
+            _logger,
+            nameof(ClickEventConsumer),
+            stoppingToken);
+
+    private async Task ConfigureConsumerAsync(IChannel channel, CancellationToken stoppingToken)
+    {
         await channel.ExchangeDeclareAsync(
             ExchangeName,
             ExchangeType.Direct,
@@ -71,9 +115,6 @@ public sealed class ClickEventConsumer(
         consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, delivery, stoppingToken);
 
         await channel.BasicConsumeAsync(QueueName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
-
-        // Keep the channel and consumer alive until the host shuts down.
-        await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
     }
 
     private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
@@ -88,16 +129,30 @@ public sealed class ClickEventConsumer(
             var clickEvent = JsonSerializer.Deserialize<LinkClicked>(delivery.Body.Span)
                 ?? throw new InvalidOperationException("Message body deserialized to null.");
 
-            using var scope = scopeFactory.CreateScope();
+            using var scope = _scopeFactory.CreateScope();
             var handler = scope.ServiceProvider.GetRequiredService<RecordClickHandler>();
             await handler.HandleAsync(clickEvent, stoppingToken);
 
             await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to process click event; dead-lettering delivery {DeliveryTag}", delivery.DeliveryTag);
-            await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, cancellationToken: stoppingToken);
+            _logger.LogWarning(ex, "Failed to process click event; dead-lettering delivery {DeliveryTag}", delivery.DeliveryTag);
+            try
+            {
+                if (channel.IsOpen)
+                {
+                    await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: false, cancellationToken: stoppingToken);
+                }
+            }
+            catch (Exception nackEx) when (!stoppingToken.IsCancellationRequested && RabbitMqChannelResilience.IsTransientException(nackEx))
+            {
+                _logger.LogWarning(nackEx, "Failed to dead-letter delivery {DeliveryTag} because RabbitMQ channel is unavailable", delivery.DeliveryTag);
+            }
         }
     }
 }
