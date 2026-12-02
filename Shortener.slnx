@@ -15,6 +15,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Shortener.Analytics.UnitTests/Shortener.Analytics.UnitTests.csproj" />
+    <Project Path="tests/Shortener.Gateway.UnitTests/Shortener.Gateway.UnitTests.csproj" />
     <Project Path="tests/Shortener.IntegrationTests/Shortener.IntegrationTests.csproj" />
     <Project Path="tests/Shortener.Links.UnitTests/Shortener.Links.UnitTests.csproj" />
     <Project Path="tests/Shortener.Redirect.UnitTests/Shortener.Redirect.UnitTests.csproj" />
