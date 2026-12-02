@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{future::Future, pin::Pin, time::Duration};
 
 use chrono::Utc;
 use futures_util::StreamExt;
@@ -24,26 +24,89 @@ use tracing::{info, warn};
 const REDIRECT_QUEUE: &str = "link-events.redirect";
 const DLX_EXCHANGE: &str = "link-events.dlx";
 const DLQ_QUEUE: &str = "link-events.redirect.dead-letter";
+const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 
 pub fn readmodel_key(code: &str) -> String {
     format!("readmodel:link:{code}")
 }
 
+trait ForwardSession: Send {
+    fn forward<'a>(
+        &'a mut self,
+        rx: &'a mut mpsc::Receiver<LinkClicked>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a>,
+    >;
+}
+
+struct LapinForwardSession {
+    conn: Connection,
+}
+
+impl ForwardSession for LapinForwardSession {
+    fn forward<'a>(
+        &'a mut self,
+        rx: &'a mut mpsc::Receiver<LinkClicked>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a>,
+    > {
+        Box::pin(forward_loop(rx, &self.conn))
+    }
+}
+
 /// Drains the bounded click channel and publishes `LinkClicked` events to RabbitMQ.
-pub async fn run_click_forwarder(mut rx: mpsc::Receiver<LinkClicked>, amqp_url: String) {
+pub async fn run_click_forwarder(rx: mpsc::Receiver<LinkClicked>, amqp_url: String) {
+    run_click_forwarder_with(rx, RECONNECT_DELAY, || {
+        let amqp_url = amqp_url.clone();
+        async move {
+            Connection::connect(&amqp_url, ConnectionProperties::default())
+                .await
+                .map(|conn| LapinForwardSession { conn })
+        }
+    })
+    .await;
+}
+
+async fn run_click_forwarder_with<C, Fut, S, E>(
+    mut rx: mpsc::Receiver<LinkClicked>,
+    reconnect_delay: Duration,
+    mut connect: C,
+) where
+    C: FnMut() -> Fut,
+    Fut: Future<Output = Result<S, E>>,
+    S: ForwardSession,
+    E: std::fmt::Display,
+{
     loop {
-        match Connection::connect(&amqp_url, ConnectionProperties::default()).await {
-            Ok(conn) => {
+        if rx.is_closed() && rx.is_empty() {
+            info!("ClickEventForwarder channel closed; shutting down");
+            break;
+        }
+
+        match connect().await {
+            Ok(mut session) => {
                 info!("ClickEventForwarder connected to RabbitMQ");
-                if let Err(err) = forward_loop(&mut rx, &conn).await {
-                    warn!("ClickEventForwarder loop ended: {err}");
+                match session.forward(&mut rx).await {
+                    Ok(()) => {
+                        info!("ClickEventForwarder channel closed; shutting down");
+                        break;
+                    }
+                    Err(err) => {
+                        warn!("ClickEventForwarder loop ended: {err}");
+                    }
                 }
             }
             Err(err) => {
                 warn!("ClickEventForwarder waiting for RabbitMQ: {err}");
-                tokio::time::sleep(Duration::from_secs(3)).await;
             }
         }
+
+        if rx.is_closed() && rx.is_empty() {
+            info!("ClickEventForwarder channel closed; shutting down");
+            break;
+        }
+
+        tokio::time::sleep(reconnect_delay).await;
     }
 }
 
@@ -65,19 +128,60 @@ async fn forward_loop(
         )
         .await?;
 
+    let channel_for_check = channel.clone();
+    forward_events(
+        rx,
+        move || channel_for_check.status().connected(),
+        move |payload| {
+            let channel = channel.clone();
+            async move {
+                channel
+                    .basic_publish(
+                        LINK_CLICKS_EXCHANGE,
+                        LINK_CLICKED_ROUTING_KEY,
+                        BasicPublishOptions::default(),
+                        &payload,
+                        BasicProperties::default().with_delivery_mode(2),
+                    )
+                    .await?;
+                Ok(())
+            }
+        },
+    )
+    .await
+}
+
+async fn forward_events<C, P, Fut>(
+    rx: &mut mpsc::Receiver<LinkClicked>,
+    mut is_connected: C,
+    mut publish: P,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    C: FnMut() -> bool,
+    P: FnMut(Vec<u8>) -> Fut,
+    Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+{
     while let Some(event) = rx.recv().await {
+        if !is_connected() {
+            warn!(
+                "ClickEventForwarder channel is disconnected before publishing {}",
+                event.code
+            );
+            return Err("RabbitMQ channel is not connected".into());
+        }
+
         let payload = serde_json::to_vec(&event)?;
-        if let Err(err) = channel
-            .basic_publish(
-                LINK_CLICKS_EXCHANGE,
-                LINK_CLICKED_ROUTING_KEY,
-                BasicPublishOptions::default(),
-                &payload,
-                BasicProperties::default().with_delivery_mode(2),
-            )
-            .await
-        {
+        if let Err(err) = publish(payload).await {
             warn!("Failed to publish click event for {}: {err}", event.code);
+            return Err(err);
+        }
+
+        if !is_connected() {
+            warn!(
+                "ClickEventForwarder channel disconnected after publishing {}",
+                event.code
+            );
+            return Err("RabbitMQ channel disconnected after publish".into());
         }
     }
 
@@ -254,4 +358,230 @@ async fn consume_loop(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    use uuid::Uuid;
+
+    use super::*;
+
+    struct MockSession {
+        should_fail_first_publish: bool,
+        is_connected: bool,
+        published: Arc<tokio::sync::Mutex<Vec<String>>>,
+        on_publish: Option<mpsc::UnboundedSender<String>>,
+    }
+
+    impl ForwardSession for MockSession {
+        fn forward<'a>(
+            &'a mut self,
+            rx: &'a mut mpsc::Receiver<LinkClicked>,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move {
+                let mut fail_next = self.should_fail_first_publish;
+                let is_connected = self.is_connected;
+                let published = self.published.clone();
+                let on_publish = self.on_publish.clone();
+
+                forward_events(
+                    rx,
+                    move || is_connected,
+                    move |payload| {
+                        let published = published.clone();
+                        let on_publish = on_publish.clone();
+                        let fail_this = fail_next;
+                        fail_next = false;
+                        async move {
+                            if fail_this {
+                                return Err("simulated publish failure".into());
+                            }
+                            let event: LinkClicked = serde_json::from_slice(&payload)?;
+                            published.lock().await.push(event.code.clone());
+                            if let Some(tx) = on_publish {
+                                let _ = tx.send(event.code);
+                            }
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+            })
+        }
+    }
+
+    fn sample_click(code: &str) -> LinkClicked {
+        LinkClicked {
+            event_id: Uuid::new_v4(),
+            code: code.to_string(),
+            occurred_at: Utc::now(),
+            referrer: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn forward_events_publish_failure_returns_error_for_reconnect() {
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send(sample_click("first")).await.unwrap();
+        tx.send(sample_click("second")).await.unwrap();
+
+        let result = forward_events(
+            &mut rx,
+            || true,
+            |_payload| async { Err("publish failed".into()) },
+        )
+        .await;
+
+        assert!(result.is_err());
+        let remaining = rx.try_recv().unwrap();
+        assert_eq!(remaining.code, "second");
+    }
+
+    #[tokio::test]
+    async fn forward_events_disconnected_channel_returns_error_before_publish() {
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send(sample_click("first")).await.unwrap();
+        let publish_calls = Arc::new(AtomicUsize::new(0));
+        let publish_calls_clone = publish_calls.clone();
+
+        let result = forward_events(
+            &mut rx,
+            || false,
+            move |_payload| {
+                publish_calls_clone.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            },
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(publish_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn forward_events_channel_closed_returns_ok_after_draining() {
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send(sample_click("one")).await.unwrap();
+        tx.send(sample_click("two")).await.unwrap();
+        drop(tx);
+
+        let published = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let published_clone = published.clone();
+
+        let result = forward_events(
+            &mut rx,
+            || true,
+            move |payload| {
+                let published = published_clone.clone();
+                async move {
+                    let event: LinkClicked = serde_json::from_slice(&payload)?;
+                    published.lock().await.push(event.code);
+                    Ok(())
+                }
+            },
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(published.lock().await.as_slice(), ["one", "two"]);
+    }
+
+    #[tokio::test]
+    async fn run_click_forwarder_with_reconnects_after_publish_failure_and_applies_backoff() {
+        let (tx, rx) = mpsc::channel(8);
+        tx.send(sample_click("first")).await.unwrap();
+        tx.send(sample_click("second")).await.unwrap();
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let published = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let (pub_tx, mut pub_rx) = mpsc::unbounded_channel();
+
+        let start = std::time::Instant::now();
+        let attempts_clone = attempts.clone();
+        let published_clone = published.clone();
+        let handle = tokio::spawn(async move {
+            run_click_forwarder_with(rx, Duration::from_millis(25), move || {
+                let attempt = attempts_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                let published = published_clone.clone();
+                let pub_tx = pub_tx.clone();
+                async move {
+                    match attempt {
+                        1 => Ok(MockSession {
+                            should_fail_first_publish: true,
+                            is_connected: true,
+                            published,
+                            on_publish: Some(pub_tx),
+                        }),
+                        2 => Err("broker restarting"),
+                        _ => Ok(MockSession {
+                            should_fail_first_publish: false,
+                            is_connected: true,
+                            published,
+                            on_publish: Some(pub_tx),
+                        }),
+                    }
+                }
+            })
+            .await;
+        });
+
+        let forwarded_code = pub_rx.recv().await.unwrap();
+        assert_eq!(forwarded_code, "second");
+        drop(tx);
+        handle.await.unwrap();
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert_eq!(published.lock().await.as_slice(), ["second"]);
+        assert!(start.elapsed() >= Duration::from_millis(45));
+    }
+
+    #[tokio::test]
+    async fn run_click_forwarder_with_exits_cleanly_without_sleeping_when_rx_closed() {
+        let (tx, rx) = mpsc::channel(8);
+        drop(tx);
+
+        let connect_calls = Arc::new(AtomicUsize::new(0));
+        let connect_calls_clone = connect_calls.clone();
+        let start = std::time::Instant::now();
+
+        run_click_forwarder_with(rx, Duration::from_secs(10), move || {
+            connect_calls_clone.fetch_add(1, Ordering::SeqCst);
+            async { Err::<MockSession, _>("should not connect") }
+        })
+        .await;
+
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 0);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn run_click_forwarder_with_exits_without_sleeping_when_rx_closes_after_connect_error() {
+        let (tx, rx) = mpsc::channel(8);
+        let mut tx_opt = Some(tx);
+
+        let connect_calls = Arc::new(AtomicUsize::new(0));
+        let connect_calls_clone = connect_calls.clone();
+        let start = std::time::Instant::now();
+
+        run_click_forwarder_with(rx, Duration::from_secs(10), move || {
+            connect_calls_clone.fetch_add(1, Ordering::SeqCst);
+            tx_opt.take();
+            async { Err::<MockSession, _>("connection refused") }
+        })
+        .await;
+
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
 }
