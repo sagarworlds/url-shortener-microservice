@@ -9,9 +9,18 @@
       "enabled": true,
       "publicClient": true,
       "directAccessGrantsEnabled": true,
-      "standardFlowEnabled": false,
-      "redirectUris": ["*"],
-      "webOrigins": ["*"]
+      "standardFlowEnabled": true,
+      "redirectUris": [
+        "http://localhost:4200/*",
+        "*"
+      ],
+      "postLogoutRedirectUris": [
+        "http://localhost:4200/*"
+      ],
+      "webOrigins": [
+        "http://localhost:4200",
+        "*"
+      ]
     }
   ],
   "users": [

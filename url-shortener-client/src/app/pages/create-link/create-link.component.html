@@ -1,0 +1,81 @@
+<div class="page">
+  <h2>Create Short Link</h2>
+
+  <form class="card" (ngSubmit)="submit()" #f="ngForm">
+    <div class="form-group">
+      <label for="url">Destination URL *</label>
+      <input
+        id="url"
+        type="url"
+        name="url"
+        [(ngModel)]="form.url"
+        required
+        placeholder="https://example.com/very/long/url"
+        class="form-control"
+      />
+    </div>
+
+    <div class="form-group">
+      <label for="alias">Custom Alias <span class="optional">(optional)</span></label>
+      <input
+        id="alias"
+        type="text"
+        name="alias"
+        [(ngModel)]="form.alias"
+        placeholder="my-custom-code"
+        class="form-control"
+        pattern="[a-zA-Z0-9_-]+"
+      />
+    </div>
+
+    <div class="form-group">
+      <label for="expiresAt">Expires At <span class="optional">(optional)</span></label>
+      <input
+        id="expiresAt"
+        type="datetime-local"
+        name="expiresAt"
+        [(ngModel)]="form.expiresAt"
+        class="form-control"
+      />
+    </div>
+
+    <div class="error-banner" *ngIf="error">
+      ⚠️ {{ error }}
+    </div>
+
+    <button type="submit" class="btn btn-primary" [disabled]="loading || !f.valid">
+      <span *ngIf="!loading">Shorten URL</span>
+      <span *ngIf="loading">Creating…</span>
+    </button>
+  </form>
+
+  <!-- Result card -->
+  <div class="card result-card" *ngIf="result">
+    <h3>✅ Link Created!</h3>
+    <div class="result-row">
+      <span class="label">Short URL</span>
+      <div class="result-value">
+        <a [href]="result.shortUrl" target="_blank" class="short-url">{{ result.shortUrl }}</a>
+        <button class="btn btn-sm btn-outline" (click)="copy(result.shortUrl)" title="Copy">
+          {{ copied ? '✅ Copied' : '📋 Copy' }}
+        </button>
+      </div>
+    </div>
+    <div class="result-row">
+      <span class="label">Destination</span>
+      <a [href]="result.url" target="_blank" class="dest-url">{{ result.url }}</a>
+    </div>
+    <div class="result-row">
+      <span class="label">Code</span>
+      <code>{{ result.code }}</code>
+    </div>
+    <div class="result-row" *ngIf="result.expiresAt">
+      <span class="label">Expires</span>
+      <span>{{ result.expiresAt | date:'medium' }}</span>
+    </div>
+    <div class="result-actions">
+      <a [routerLink]="['/analytics', result.code]" class="btn btn-outline">📊 View Analytics</a>
+      <button class="btn btn-ghost" (click)="reset()">Create Another</button>
+    </div>
+  </div>
+</div>
