@@ -1,6 +1,6 @@
 # URL Shortener
 
-A microservices-based URL shortener built with **.NET 10** and **.NET Aspire**. It is a learning project for distributed-systems patterns: service discovery, event-driven messaging, the transactional outbox, event-fed read models, an API gateway and JWT authentication.
+A polyglot, event-driven URL shortener built with **.NET 10** (**.NET Aspire**), a parallel **Rust** microservices implementation (**Axum / Tokio / SQLx**), and an **Angular 22** web client. It demonstrates core distributed-systems patterns including service discovery, transactional outbox, event-fed read models, idempotent consumers, API gateway routing, and OAuth2/JWT authentication.
 
 ## Architecture
 
@@ -50,14 +50,14 @@ Supporting projects:
 ## Key Patterns Demonstrated
 
 - **Database per service** — each service owns its data store; no service touches another's database.
-- **Transactional outbox** (M3) — a link change is written in the same transaction as an outbox message, which a background dispatcher then publishes to RabbitMQ (at-least-once delivery).
-- **Event-fed read model** (M3) — Redirect builds its own Redis read model from `LinkCreated` and `LinkDeleted` events, so it never calls Links and keeps redirecting while Links is down.
-- **Idempotent consumers** (M2) — Analytics records each event ID in a `processed_events` table in the same transaction as the counter update, so a redelivered message is never counted twice.
-- **Ownership projection** (M4) — Analytics maintains its own `link_owners` table from link events, so it can restrict stats to the link's owner without querying the Links database.
-- **API gateway with YARP** (M4) — a single entry point with config-based routing and Aspire service-discovery destinations.
-- **JWT authentication** (M4) — Keycloak issues tokens; the Gateway validates them and forwards the user's `sub` claim as `X-User-Id` (discarding any client-supplied value); the services enforce ownership.
-- **Per-user rate limiting** (M4) — a fixed window of 10 link creations per minute per user.
-- **Graceful degradation** — if Redirect cannot reach Redis it answers 503, never a misleading 404.
+- **Transactional outbox** — a link change is written in the same transaction as an outbox message, which a background dispatcher publishes to RabbitMQ for at-least-once delivery.
+- **Event-fed read model** — Redirect builds its own Redis read model from `LinkCreated` and `LinkDeleted` events, remaining decoupled from Links and continuing to serve redirects even if Links is unavailable.
+- **Idempotent consumers** — Analytics records each event ID in a `processed_events` table within the same transaction as the counter update, ensuring redelivered messages are never counted twice.
+- **Ownership projection** — Analytics maintains a `link_owners` projection from link events so it can enforce ownership checks without querying the Links database.
+- **API gateway with YARP** — a single entry point with config-based routing and Aspire service-discovery destinations.
+- **JWT authentication** — Keycloak issues tokens; the Gateway validates them and forwards the user's `sub` claim as `X-User-Id` (discarding any client-supplied value) while services enforce ownership.
+- **Per-user rate limiting** — a fixed window of 10 link creations per minute per user.
+- **Graceful degradation** — if Redirect cannot reach Redis it returns `503 Service Unavailable` rather than a misleading `404`.
 
 ## Prerequisites
 
@@ -233,16 +233,17 @@ Each service follows the same four-folder layout:
 
 | Component | Technology |
 |-----------|------------|
-| Runtime | .NET 10 |
-| Orchestration | .NET Aspire 13.5 |
-| API gateway | YARP 2.3 |
-| Authentication | Keycloak, JWT bearer |
-| Databases | PostgreSQL through EF Core |
-| Cache and read model | Redis |
+| .NET Backend | .NET 10, .NET Aspire 13.5, EF Core |
+| Rust Backend | Rust, Axum, Tokio, SQLx, `redis`, `lapin` |
+| Web Client | Angular 22, `angular-oauth2-oidc` |
+| API Gateway | YARP 2.3 |
+| Authentication | Keycloak (OAuth2 / OIDC / JWT) |
+| Databases | PostgreSQL |
+| Cache & Read Model | Redis |
 | Messaging | RabbitMQ |
 | Observability | OpenTelemetry (traces, metrics, logs) |
 | Resilience | Microsoft.Extensions.Http.Resilience (Polly) |
-| Testing | xUnit, Aspire.Hosting.Testing |
+| Testing | xUnit, Aspire.Hosting.Testing, Cargo tests |
 
 ## Rust Implementation (Parallel Services)
 
@@ -264,7 +265,17 @@ docker compose up --build -d
 
 This starts PostgreSQL (`5432`, initialized with `linksdb` and `analyticsdb`), Redis (`6379`), RabbitMQ (`5672` / UI `15672`), and all three Rust services. See [`rust-services/README.md`](rust-services/README.md) for environment variables and local Cargo commands.
 
-See [docs/roadmap.md](docs/roadmap.md) for the detailed specs, "done when" criteria and experiment observations for each milestone.
+## Web Client (Angular 22)
+
+The [`url-shortener-client/`](url-shortener-client/README.md) app provides a UI for signing in via Keycloak (password grant), creating short links with optional custom aliases and expiration, managing links, and viewing click analytics.
+
+```bash
+cd url-shortener-client
+npm install
+npm start
+```
+
+The dev server runs at `http://localhost:4200` and proxies `/api/*` requests to the Gateway at `http://localhost:5295`.
 
 ## Design Decisions
 
