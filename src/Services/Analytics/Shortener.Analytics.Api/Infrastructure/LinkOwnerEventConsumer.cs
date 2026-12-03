@@ -108,7 +108,7 @@ internal sealed class LinkOwnerEventConsumer : BackgroundService
         await channel.BasicConsumeAsync(QueueName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
     }
 
-    private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
+    internal async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
     {
         try
         {
@@ -119,13 +119,9 @@ internal sealed class LinkOwnerEventConsumer : BackgroundService
                     var createdEvent = JsonSerializer.Deserialize<LinkCreated>(delivery.Body.Span)
                         ?? throw new InvalidOperationException("Message body deserialized to null.");
 
-                    if (createdEvent.OwnerId is not null)
-                    {
-                        using var scope = _scopeFactory.CreateScope();
-                        var store = scope.ServiceProvider.GetRequiredService<ILinkOwnerStore>();
-                        await store.SetOwnerAsync(createdEvent.Code, createdEvent.OwnerId, stoppingToken);
-                    }
-
+                    using var scope = _scopeFactory.CreateScope();
+                    var store = scope.ServiceProvider.GetRequiredService<ILinkOwnerStore>();
+                    await store.SetOwnerAsync(createdEvent.Code, createdEvent.OwnerId, stoppingToken);
                     break;
                 }
 
@@ -136,7 +132,7 @@ internal sealed class LinkOwnerEventConsumer : BackgroundService
 
                     using var scope = _scopeFactory.CreateScope();
                     var store = scope.ServiceProvider.GetRequiredService<ILinkOwnerStore>();
-                    await store.RemoveOwnerAsync(deletedEvent.Code, stoppingToken);
+                    await store.MarkDeletedAsync(deletedEvent.Code, stoppingToken);
                     break;
                 }
 

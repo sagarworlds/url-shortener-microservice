@@ -8,15 +8,21 @@ public sealed class GetClickStatsHandler(IClickStatsQuery query, ILinkOwnerQuery
     /// <param name="callerId">
     /// The authenticated user's identity, or <see langword="null"/> for
     /// direct (unauthenticated) calls. When set, stats for links owned by
-    /// a different user appear as not found.
+    /// a different user appear as not found; deleted links always appear
+    /// as not found.
     /// </param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The outcome of the lookup.</returns>
     public async Task<GetClickStatsResult> HandleAsync(string code, string? callerId, CancellationToken cancellationToken)
     {
-        var ownerId = await linkOwnerQuery.GetOwnerAsync(code, cancellationToken);
+        var owner = await linkOwnerQuery.GetOwnerAsync(code, cancellationToken);
 
-        if (callerId is not null && ownerId is not null && ownerId != callerId)
+        if (owner is { IsDeleted: true })
+        {
+            return GetClickStatsResult.NotFound();
+        }
+
+        if (callerId is not null && owner?.OwnerId is not null && owner.OwnerId != callerId)
         {
             return GetClickStatsResult.NotFound();
         }
