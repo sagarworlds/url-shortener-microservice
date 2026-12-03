@@ -1,6 +1,7 @@
 mod consumers;
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::{
     extract::{Path, State},
@@ -13,7 +14,10 @@ use serde::Serialize;
 use shortener_contracts::ProblemDetails;
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use tower_http::trace::TraceLayer;
-use tracing::info;
+use tracing::{error, info, warn};
+
+const DB_CONNECT_MAX_ATTEMPTS: usize = 10;
+const DB_CONNECT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct AppState {
@@ -59,11 +63,20 @@ async fn main() {
         .and_then(|p| p.parse().ok())
         .unwrap_or(5103);
 
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect(&database_url)
-        .await
-        .expect("Failed to connect to analyticsdb");
+    let db_url = database_url.as_str();
+    let pool = connect_with_retry(
+        "analyticsdb",
+        DB_CONNECT_MAX_ATTEMPTS,
+        DB_CONNECT_RETRY_DELAY,
+        || async move {
+            PgPoolOptions::new()
+                .max_connections(10)
+                .connect(db_url)
+                .await
+        },
+    )
+    .await
+    .expect("Failed to connect to analyticsdb");
 
     sqlx::migrate!("./migrations")
         .run(&pool)
@@ -153,4 +166,91 @@ async fn get_analytics(
         total_clicks,
         daily_clicks,
     }))
+}
+
+async fn connect_with_retry<T, E, F, Fut>(
+    db_name: &str,
+    max_attempts: usize,
+    retry_delay: Duration,
+    mut connect_fn: F,
+) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 1..=attempts {
+        match connect_fn().await {
+            Ok(pool) => return Ok(pool),
+            Err(err) => {
+                if attempt == attempts {
+                    error!("Failed to connect to {db_name} after {attempts} attempts: {err}");
+                    return Err(err);
+                }
+                warn!(
+                    "Database connection attempt {attempt}/{attempts} for {db_name} failed: {err}; retrying in {retry_delay:?}"
+                );
+                tokio::time::sleep(retry_delay).await;
+            }
+        }
+    }
+    unreachable!("attempts is always >= 1")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn connect_with_retry_succeeds_after_transient_failures() {
+        let attempts = AtomicUsize::new(0);
+
+        let result = connect_with_retry("analyticsdb", 3, Duration::from_millis(1), || {
+            let current = attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if current < 2 {
+                    Err("connection refused")
+                } else {
+                    Ok("connected")
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(result, Ok("connected"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn connect_with_retry_returns_error_after_exhausting_attempts() {
+        let attempts = AtomicUsize::new(0);
+
+        let result: Result<(), &str> =
+            connect_with_retry("analyticsdb", 3, Duration::from_millis(1), || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                async { Err("database does not exist") }
+            })
+            .await;
+
+        assert_eq!(result, Err("database does not exist"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn connect_with_retry_clamps_zero_max_attempts_to_one() {
+        let attempts = AtomicUsize::new(0);
+
+        let result: Result<(), &str> =
+            connect_with_retry("analyticsdb", 0, Duration::from_millis(1), || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                async { Err("connection refused") }
+            })
+            .await;
+
+        assert_eq!(result, Err("connection refused"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
 }

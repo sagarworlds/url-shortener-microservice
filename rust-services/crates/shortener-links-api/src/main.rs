@@ -2,6 +2,7 @@ mod domain;
 mod outbox;
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::{
     extract::{Path, State},
@@ -15,12 +16,14 @@ use serde::{Deserialize, Serialize};
 use shortener_contracts::{LinkCreated, LinkDeleted, ProblemDetails};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use tower_http::trace::TraceLayer;
-use tracing::info;
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::domain::{generate_short_code, validate_destination_url, validate_short_code};
 
 const MAX_GENERATION_ATTEMPTS: usize = 3;
+const DB_CONNECT_MAX_ATTEMPTS: usize = 10;
+const DB_CONNECT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct AppState {
@@ -85,11 +88,20 @@ async fn main() {
         .and_then(|p| p.parse().ok())
         .unwrap_or(5101);
 
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect(&database_url)
-        .await
-        .expect("Failed to connect to linksdb");
+    let db_url = database_url.as_str();
+    let pool = connect_with_retry(
+        "linksdb",
+        DB_CONNECT_MAX_ATTEMPTS,
+        DB_CONNECT_RETRY_DELAY,
+        || async move {
+            PgPoolOptions::new()
+                .max_connections(10)
+                .connect(db_url)
+                .await
+        },
+    )
+    .await
+    .expect("Failed to connect to linksdb");
 
     sqlx::migrate!("./migrations")
         .run(&pool)
@@ -434,8 +446,40 @@ fn extract_header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+async fn connect_with_retry<T, E, F, Fut>(
+    db_name: &str,
+    max_attempts: usize,
+    retry_delay: Duration,
+    mut connect_fn: F,
+) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 1..=attempts {
+        match connect_fn().await {
+            Ok(pool) => return Ok(pool),
+            Err(err) => {
+                if attempt == attempts {
+                    error!("Failed to connect to {db_name} after {attempts} attempts: {err}");
+                    return Err(err);
+                }
+                warn!(
+                    "Database connection attempt {attempt}/{attempts} for {db_name} failed: {err}; retrying in {retry_delay:?}"
+                );
+                tokio::time::sleep(retry_delay).await;
+            }
+        }
+    }
+    unreachable!("attempts is always >= 1")
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -507,5 +551,55 @@ mod tests {
         assert_ne!(entries[0].id, entries[1].id);
         assert_eq!(entries[0].occurred_at, t1);
         assert_eq!(entries[1].occurred_at, t2);
+    }
+
+    #[tokio::test]
+    async fn connect_with_retry_succeeds_after_transient_failures() {
+        let attempts = AtomicUsize::new(0);
+
+        let result = connect_with_retry("linksdb", 3, Duration::from_millis(1), || {
+            let current = attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if current < 2 {
+                    Err("connection refused")
+                } else {
+                    Ok("connected")
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(result, Ok("connected"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn connect_with_retry_returns_error_after_exhausting_attempts() {
+        let attempts = AtomicUsize::new(0);
+
+        let result: Result<(), &str> =
+            connect_with_retry("linksdb", 3, Duration::from_millis(1), || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                async { Err("database does not exist") }
+            })
+            .await;
+
+        assert_eq!(result, Err("database does not exist"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn connect_with_retry_clamps_zero_max_attempts_to_one() {
+        let attempts = AtomicUsize::new(0);
+
+        let result: Result<(), &str> =
+            connect_with_retry("linksdb", 0, Duration::from_millis(1), || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                async { Err("connection refused") }
+            })
+            .await;
+
+        assert_eq!(result, Err("connection refused"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 }

@@ -10,7 +10,7 @@ services:
       - rust_pgdata:/var/lib/postgresql/data
       - ./init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d linksdb && pg_isready -h 127.0.0.1 -U postgres -d analyticsdb"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -41,6 +41,7 @@ services:
       context: .
       dockerfile: Dockerfile
     command: ["shortener-links-api"]
+    restart: on-failure
     environment:
       PORT: "5101"
       DATABASE_URL: "postgres://postgres:postgres@postgres:5432/linksdb"
@@ -75,6 +76,7 @@ services:
       context: .
       dockerfile: Dockerfile
     command: ["shortener-analytics-api"]
+    restart: on-failure
     environment:
       PORT: "5103"
       DATABASE_URL: "postgres://postgres:postgres@postgres:5432/analyticsdb"
