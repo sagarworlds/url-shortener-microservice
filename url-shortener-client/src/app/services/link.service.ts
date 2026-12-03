@@ -36,14 +36,19 @@ export class LinkService {
     });
   }
 
+  private itemUrl(code: string): string {
+    // Encode the path segment so ?, #, /, %, and whitespace cannot inject queries or alter path routing.
+    return `${this.base}/${encodeURIComponent(code)}`;
+  }
+
   get(code: string): Observable<LinkResponse> {
-    return this.http.get<LinkResponse>(`${this.base}/${code}`, {
+    return this.http.get<LinkResponse>(this.itemUrl(code), {
       headers: this.headers,
     });
   }
 
   delete(code: string): Observable<void> {
-    return this.http.delete<void>(`${this.base}/${code}`, {
+    return this.http.delete<void>(this.itemUrl(code), {
       headers: this.headers,
     });
   }

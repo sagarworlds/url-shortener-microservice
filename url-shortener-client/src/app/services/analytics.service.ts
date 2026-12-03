@@ -28,7 +28,8 @@ export class AnalyticsService {
   }
 
   getStats(code: string): Observable<AnalyticsResponse> {
-    return this.http.get<AnalyticsResponse>(`${this.base}/${code}`, {
+    // Encode the path segment so ?, #, /, %, and whitespace cannot inject queries or alter path routing.
+    return this.http.get<AnalyticsResponse>(`${this.base}/${encodeURIComponent(code)}`, {
       headers: this.headers,
     });
   }
