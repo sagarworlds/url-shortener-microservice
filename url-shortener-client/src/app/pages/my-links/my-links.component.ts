@@ -5,6 +5,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EMPTY, Subject, catchError, switchMap, tap } from 'rxjs';
 import { LinkService, LinkResponse } from '../../services/link.service';
+import { getApiErrorMessage } from '../../utils/http-error.util';
 
 @Component({
   selector: 'app-my-links',
@@ -35,10 +36,11 @@ export class MyLinksComponent {
               this.cdr.markForCheck();
             }),
             catchError((err) => {
-              this.error =
-                err.status === 404
-                  ? `No link found with code "${code}".`
-                  : err.error?.title || 'Failed to look up link.';
+              this.error = getApiErrorMessage(
+                err,
+                'Failed to look up link.',
+                `No link found with code "${code}".`,
+              );
               this.loading = false;
               this.cdr.markForCheck();
               return EMPTY;
@@ -89,7 +91,7 @@ export class MyLinksComponent {
           this.cdr.markForCheck();
         },
         error: (err) => {
-          this.error = err.error?.title || 'Failed to delete link.';
+          this.error = getApiErrorMessage(err, 'Failed to delete link.');
           this.deleting = false;
           this.deleteCode = '';
           this.cdr.markForCheck();

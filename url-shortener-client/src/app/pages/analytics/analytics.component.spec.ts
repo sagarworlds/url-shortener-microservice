@@ -1,9 +1,11 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, ParamMap, convertToParamMap, provideRouter } from '@angular/router';
 import { BehaviorSubject, Observable, Subject, of, throwError } from 'rxjs';
 import { vi } from 'vitest';
 import { AnalyticsComponent } from './analytics.component';
 import { AnalyticsResponse, AnalyticsService } from '../../services/analytics.service';
+import { SESSION_EXPIRED_MESSAGE } from '../../utils/http-error.util';
 
 describe('AnalyticsComponent', () => {
   let fixture: ComponentFixture<AnalyticsComponent>;
@@ -150,6 +152,19 @@ describe('AnalyticsComponent', () => {
     expect(component.error).toBe('');
     expect(component.loading).toBe(false);
     expect(component.stats?.totalClicks).toBe(25);
+  });
+
+  it('sets session expired message and clears loading on 401 with empty body', () => {
+    getStatsSpy.mockReturnValueOnce(
+      throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized', error: null })),
+    );
+
+    fixture.detectChanges();
+
+    expect(component.code).toBe('codeA');
+    expect(component.loading).toBe(false);
+    expect(component.stats).toBeNull();
+    expect(component.error).toBe(SESSION_EXPIRED_MESSAGE);
   });
 
   it('clears prior stats when the next route code fails', () => {

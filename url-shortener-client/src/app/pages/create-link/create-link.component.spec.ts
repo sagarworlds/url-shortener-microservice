@@ -1,9 +1,11 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { vi } from 'vitest';
 import { CreateLinkComponent } from './create-link.component';
 import { CreateLinkRequest, LinkResponse, LinkService } from '../../services/link.service';
+import { SESSION_EXPIRED_MESSAGE } from '../../utils/http-error.util';
 
 describe('CreateLinkComponent', () => {
   describe('URL and custom alias validation', () => {
@@ -258,6 +260,18 @@ describe('CreateLinkComponent', () => {
       expect(component.error).toBe('');
       expect(component.form).toEqual({ url: '', alias: '', expiresAt: '' });
       expect(component.minExpiresAt).toBe('2026-12-02T11:15');
+    });
+
+    it('submit_when401WithEmptyBody_setsSessionExpiredMessageAndClearsLoading', () => {
+      createSpy.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized', error: null })),
+      );
+      component.form.url = 'https://example.com';
+
+      component.submit();
+
+      expect(component.loading).toBe(false);
+      expect(component.error).toBe(SESSION_EXPIRED_MESSAGE);
     });
   });
 });

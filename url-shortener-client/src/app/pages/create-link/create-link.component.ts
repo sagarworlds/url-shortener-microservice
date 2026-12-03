@@ -3,6 +3,7 @@ import { RouterLink } from '@angular/router';
 import { CommonModule, DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { LinkService, LinkResponse } from '../../services/link.service';
+import { getApiErrorMessage } from '../../utils/http-error.util';
 import { HttpUrlValidatorDirective } from '../../validators/http-url.validator';
 
 @Component({
@@ -62,10 +63,7 @@ export class CreateLinkComponent {
           this.loading = false;
         },
         error: (err) => {
-          this.error =
-            err.error?.detail ||
-            err.error?.title ||
-            'Failed to create link. Please try again.';
+          this.error = getApiErrorMessage(err, 'Failed to create link. Please try again.');
           this.loading = false;
         },
       });
