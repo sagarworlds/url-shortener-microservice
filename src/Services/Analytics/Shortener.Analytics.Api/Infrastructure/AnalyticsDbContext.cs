@@ -38,7 +38,8 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
             entity.ToTable("link_owners");
             entity.HasKey(owner => owner.Code);
             entity.Property(owner => owner.Code).IsRequired();
-            entity.Property(owner => owner.OwnerId).IsRequired();
+            entity.Property(owner => owner.OwnerId);
+            entity.Property(owner => owner.IsDeleted).IsRequired().HasDefaultValue(false);
         });
     }
 }

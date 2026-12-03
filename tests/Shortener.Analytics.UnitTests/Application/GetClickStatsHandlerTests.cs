@@ -1,4 +1,5 @@
 using Shortener.Analytics.Api.Application;
+using Shortener.Analytics.Api.Domain;
 
 namespace Shortener.Analytics.UnitTests.Application;
 
@@ -11,7 +12,7 @@ public class GetClickStatsHandlerTests
     {
         var handler = new GetClickStatsHandler(
             new FakeClickStatsQuery(SomeStats),
-            new FakeLinkOwnerQuery("user-1"));
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", "user-1")));
 
         var result = await handler.HandleAsync("aaaaaaa", "user-1", CancellationToken.None);
 
@@ -24,7 +25,7 @@ public class GetClickStatsHandlerTests
     {
         var handler = new GetClickStatsHandler(
             new FakeClickStatsQuery(SomeStats),
-            new FakeLinkOwnerQuery("user-1"));
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", "user-1")));
 
         var result = await handler.HandleAsync("aaaaaaa", "user-2", CancellationToken.None);
 
@@ -36,7 +37,7 @@ public class GetClickStatsHandlerTests
     {
         var handler = new GetClickStatsHandler(
             new FakeClickStatsQuery(SomeStats),
-            new FakeLinkOwnerQuery("user-1"));
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", "user-1")));
 
         var result = await handler.HandleAsync("aaaaaaa", null, CancellationToken.None);
 
@@ -70,15 +71,63 @@ public class GetClickStatsHandlerTests
         Assert.Equal(SomeStats, result.Stats);
     }
 
+    [Fact]
+    public async Task HandleAsync_DeletedLinkRequestedByDifferentUser_ReturnsNotFound()
+    {
+        var handler = new GetClickStatsHandler(
+            new FakeClickStatsQuery(SomeStats),
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", "user-1", IsDeleted: true)));
+
+        var result = await handler.HandleAsync("aaaaaaa", "user-2", CancellationToken.None);
+
+        Assert.False(result.IsFound);
+    }
+
+    [Fact]
+    public async Task HandleAsync_DeletedLinkRequestedByFormerOwner_ReturnsNotFound()
+    {
+        var handler = new GetClickStatsHandler(
+            new FakeClickStatsQuery(SomeStats),
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", "user-1", IsDeleted: true)));
+
+        var result = await handler.HandleAsync("aaaaaaa", "user-1", CancellationToken.None);
+
+        Assert.False(result.IsFound);
+    }
+
+    [Fact]
+    public async Task HandleAsync_DeletedLinkRequestedWithoutCallerId_ReturnsNotFound()
+    {
+        var handler = new GetClickStatsHandler(
+            new FakeClickStatsQuery(SomeStats),
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", "user-1", IsDeleted: true)));
+
+        var result = await handler.HandleAsync("aaaaaaa", null, CancellationToken.None);
+
+        Assert.False(result.IsFound);
+    }
+
+    [Fact]
+    public async Task HandleAsync_DeletedUnownedLink_ReturnsNotFound()
+    {
+        var handler = new GetClickStatsHandler(
+            new FakeClickStatsQuery(SomeStats),
+            new FakeLinkOwnerQuery(new LinkOwner("aaaaaaa", null, IsDeleted: true)));
+
+        var result = await handler.HandleAsync("aaaaaaa", "user-1", CancellationToken.None);
+
+        Assert.False(result.IsFound);
+    }
+
     private sealed class FakeClickStatsQuery(ClickStats stats) : IClickStatsQuery
     {
         public Task<ClickStats> GetStatsAsync(string code, CancellationToken cancellationToken) =>
             Task.FromResult(stats);
     }
 
-    private sealed class FakeLinkOwnerQuery(string? ownerId) : ILinkOwnerQuery
+    private sealed class FakeLinkOwnerQuery(LinkOwner? owner) : ILinkOwnerQuery
     {
-        public Task<string?> GetOwnerAsync(string code, CancellationToken cancellationToken) =>
-            Task.FromResult(ownerId);
+        public Task<LinkOwner?> GetOwnerAsync(string code, CancellationToken cancellationToken) =>
+            Task.FromResult(owner);
     }
 }
