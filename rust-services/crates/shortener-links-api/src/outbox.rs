@@ -19,6 +19,15 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(3);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const BACKOFF_RESET_AFTER: Duration = Duration::from_secs(10);
+// `id ASC` provides a deterministic tie-breaker when multiple events share the
+// same `occurred_at` timestamp (matching the .NET OutboxDispatcher ordering).
+const PENDING_OUTBOX_QUERY: &str = r#"
+        SELECT id, type, payload
+        FROM outbox_messages
+        WHERE dispatched_at IS NULL
+        ORDER BY occurred_at ASC, id ASC
+        LIMIT 50
+        "#;
 
 #[derive(Debug, FromRow)]
 struct OutboxRow {
@@ -231,55 +240,56 @@ where
 }
 
 async fn dispatch_pending(pool: &PgPool, channel: &Channel) -> Result<(), DispatchError> {
-    let pending = sqlx::query_as::<_, OutboxRow>(
-        r#"
-        SELECT id, type, payload
-        FROM outbox_messages
-        WHERE dispatched_at IS NULL
-        ORDER BY occurred_at ASC
-        LIMIT 50
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
+    let pending = sqlx::query_as::<_, OutboxRow>(PENDING_OUTBOX_QUERY)
+        .fetch_all(pool)
+        .await?;
 
+    dispatch_batch(
+        pending,
+        |id, routing_key, payload| publish_row(channel, id, routing_key, payload),
+        |id| mark_dispatched(pool, id),
+    )
+    .await
+}
+
+async fn dispatch_batch<P, PublishFut, M, MarkFut>(
+    pending: Vec<OutboxRow>,
+    mut publish_fn: P,
+    mut mark_dispatched_fn: M,
+) -> Result<(), DispatchError>
+where
+    P: FnMut(Uuid, &'static str, String) -> PublishFut,
+    PublishFut: std::future::Future<Output = Result<ConfirmationDisposition, DispatchError>>,
+    M: FnMut(Uuid) -> MarkFut,
+    MarkFut: std::future::Future<Output = Result<(), DispatchError>>,
+{
     for row in pending {
         let Some(routing_key) = routing_key_for(&row.event_type) else {
-            warn!("Unknown outbox message type: {}", row.event_type);
-            continue;
+            // Stop the batch so later events cannot overtake an unrecognized event.
+            warn!(
+                "Unknown outbox message type '{}' for message {}; stopping batch to preserve order",
+                row.event_type, row.id
+            );
+            return Ok(());
         };
 
-        let confirm = channel
-            .basic_publish(
-                LINK_EVENTS_EXCHANGE,
-                routing_key,
-                BasicPublishOptions::default(),
-                row.payload.as_bytes(),
-                BasicProperties::default().with_delivery_mode(2),
-            )
-            .await
-            .map_err(|err| {
-                warn!("Failed to publish outbox message {}: {err}", row.id);
-                DispatchError::Amqp(err)
-            })?;
-
-        let confirmation = confirm.await;
-        match evaluate_confirmation(row.id, confirmation.as_ref(), channel.status().connected()) {
+        let id = row.id;
+        match publish_fn(id, routing_key, row.payload).await? {
             ConfirmationDisposition::Dispatched => {
-                sqlx::query("UPDATE outbox_messages SET dispatched_at = $1 WHERE id = $2")
-                    .bind(Utc::now())
-                    .bind(row.id)
-                    .execute(pool)
-                    .await?;
+                mark_dispatched_fn(id).await?;
             }
-            ConfirmationDisposition::Retry => continue,
+            ConfirmationDisposition::Retry => {
+                // Stop immediately rather than continuing: skipping an unconfirmed
+                // event and publishing a subsequent event reverses FIFO order.
+                warn!(
+                    "Stopping outbox batch at message {id} for retry on next poll to preserve order"
+                );
+                return Ok(());
+            }
             ConfirmationDisposition::Reconnect => {
-                return match confirmation {
-                    Err(err) => Err(DispatchError::Amqp(err)),
-                    Ok(_) => Err(DispatchError::Disconnected(
-                        "RabbitMQ channel/confirm requires reconnect",
-                    )),
-                };
+                return Err(DispatchError::Disconnected(
+                    "RabbitMQ channel/confirm requires reconnect",
+                ));
             }
         }
     }
@@ -287,14 +297,64 @@ async fn dispatch_pending(pool: &PgPool, channel: &Channel) -> Result<(), Dispat
     Ok(())
 }
 
+async fn publish_row(
+    channel: &Channel,
+    id: Uuid,
+    routing_key: &'static str,
+    payload: String,
+) -> Result<ConfirmationDisposition, DispatchError> {
+    let confirm = channel
+        .basic_publish(
+            LINK_EVENTS_EXCHANGE,
+            routing_key,
+            BasicPublishOptions::default(),
+            payload.as_bytes(),
+            BasicProperties::default().with_delivery_mode(2),
+        )
+        .await
+        .map_err(|err| {
+            warn!("Failed to publish outbox message {id}: {err}");
+            DispatchError::Amqp(err)
+        })?;
+
+    let confirmation = confirm.await;
+    match evaluate_confirmation(id, confirmation.as_ref(), channel.status().connected()) {
+        ConfirmationDisposition::Reconnect => match confirmation {
+            Err(err) => Err(DispatchError::Amqp(err)),
+            Ok(_) => Err(DispatchError::Disconnected(
+                "RabbitMQ channel/confirm requires reconnect",
+            )),
+        },
+        disposition => Ok(disposition),
+    }
+}
+
+async fn mark_dispatched(pool: &PgPool, id: Uuid) -> Result<(), DispatchError> {
+    sqlx::query("UPDATE outbox_messages SET dispatched_at = $1 WHERE id = $2")
+        .bind(Utc::now())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     use super::*;
 
     fn eval(confirmation: Result<Confirmation, &str>, connected: bool) -> ConfirmationDisposition {
         evaluate_confirmation(Uuid::new_v4(), confirmation.as_ref(), connected)
+    }
+
+    fn outbox_row(id: Uuid, event_type: &str, payload: &str) -> OutboxRow {
+        OutboxRow {
+            id,
+            event_type: event_type.to_string(),
+            payload: payload.to_string(),
+        }
     }
 
     #[test]
@@ -431,5 +491,187 @@ mod tests {
         .expect_err("session should exit if connection dropped during DB failure");
 
         assert!(err.should_reconnect());
+    }
+
+    #[test]
+    fn pending_outbox_query_orders_by_occurred_at_and_id_tie_breaker() {
+        assert!(PENDING_OUTBOX_QUERY.contains("WHERE dispatched_at IS NULL"));
+        assert!(PENDING_OUTBOX_QUERY.contains("ORDER BY occurred_at ASC, id ASC"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_batch_dispatches_all_messages_in_order_when_acked() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let rows = vec![
+            outbox_row(id1, "LinkCreated", r#"{"code":"abc"}"#),
+            outbox_row(id2, "LinkDeleted", r#"{"code":"abc"}"#),
+        ];
+
+        let published = Mutex::new(Vec::<(Uuid, &'static str, String)>::new());
+        let dispatched = Mutex::new(Vec::<Uuid>::new());
+
+        let result = dispatch_batch(
+            rows,
+            |id, routing_key, payload| {
+                published.lock().unwrap().push((id, routing_key, payload));
+                async { Ok(ConfirmationDisposition::Dispatched) }
+            },
+            |id| {
+                dispatched.lock().unwrap().push(id);
+                async { Ok(()) }
+            },
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(
+            *published.lock().unwrap(),
+            vec![
+                (id1, LINK_CREATED_ROUTING_KEY, r#"{"code":"abc"}"#.to_string()),
+                (id2, LINK_DELETED_ROUTING_KEY, r#"{"code":"abc"}"#.to_string()),
+            ]
+        );
+        assert_eq!(*dispatched.lock().unwrap(), vec![id1, id2]);
+    }
+
+    #[tokio::test]
+    async fn dispatch_batch_stops_on_retry_without_publishing_or_marking_subsequent_messages() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+        let rows = vec![
+            outbox_row(id1, "LinkCreated", r#"{"code":"abc"}"#),
+            outbox_row(id2, "LinkDeleted", r#"{"code":"abc"}"#),
+            outbox_row(id3, "LinkCreated", r#"{"code":"xyz"}"#),
+        ];
+
+        let published = Mutex::new(Vec::<(Uuid, &'static str, String)>::new());
+        let dispatched = Mutex::new(Vec::<Uuid>::new());
+
+        let result = dispatch_batch(
+            rows,
+            |id, routing_key, payload| {
+                published.lock().unwrap().push((id, routing_key, payload));
+                async move {
+                    if id == id1 {
+                        Ok(ConfirmationDisposition::Retry)
+                    } else {
+                        Ok(ConfirmationDisposition::Dispatched)
+                    }
+                }
+            },
+            |id| {
+                dispatched.lock().unwrap().push(id);
+                async { Ok(()) }
+            },
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(
+            *published.lock().unwrap(),
+            vec![(id1, LINK_CREATED_ROUTING_KEY, r#"{"code":"abc"}"#.to_string())]
+        );
+        assert!(dispatched.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_batch_stops_on_retry_mid_batch_preserving_earlier_dispatches_and_order() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+        let rows = vec![
+            outbox_row(id1, "LinkCreated", r#"{"code":"first"}"#),
+            outbox_row(id2, "LinkCreated", r#"{"code":"second"}"#),
+            outbox_row(id3, "LinkDeleted", r#"{"code":"second"}"#),
+        ];
+
+        let published = Mutex::new(Vec::<Uuid>::new());
+        let dispatched = Mutex::new(Vec::<Uuid>::new());
+
+        let result = dispatch_batch(
+            rows,
+            |id, _routing_key, _payload| {
+                published.lock().unwrap().push(id);
+                async move {
+                    if id == id2 {
+                        Ok(ConfirmationDisposition::Retry)
+                    } else {
+                        Ok(ConfirmationDisposition::Dispatched)
+                    }
+                }
+            },
+            |id| {
+                dispatched.lock().unwrap().push(id);
+                async { Ok(()) }
+            },
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert_eq!(*published.lock().unwrap(), vec![id1, id2]);
+        assert_eq!(*dispatched.lock().unwrap(), vec![id1]);
+    }
+
+    #[tokio::test]
+    async fn dispatch_batch_stops_on_unknown_event_type_without_skipping_ahead() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let rows = vec![
+            outbox_row(id1, "UnknownEvent", r#"{"code":"abc"}"#),
+            outbox_row(id2, "LinkCreated", r#"{"code":"abc"}"#),
+        ];
+
+        let published = Mutex::new(Vec::<Uuid>::new());
+        let dispatched = Mutex::new(Vec::<Uuid>::new());
+
+        let result = dispatch_batch(
+            rows,
+            |id, _routing_key, _payload| {
+                published.lock().unwrap().push(id);
+                async { Ok(ConfirmationDisposition::Dispatched) }
+            },
+            |id| {
+                dispatched.lock().unwrap().push(id);
+                async { Ok(()) }
+            },
+        )
+        .await;
+
+        assert!(result.is_ok());
+        assert!(published.lock().unwrap().is_empty());
+        assert!(dispatched.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_batch_stops_and_errors_on_reconnect_disposition() {
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let rows = vec![
+            outbox_row(id1, "LinkCreated", r#"{"code":"abc"}"#),
+            outbox_row(id2, "LinkDeleted", r#"{"code":"abc"}"#),
+        ];
+
+        let published = Mutex::new(Vec::<Uuid>::new());
+        let dispatched = Mutex::new(Vec::<Uuid>::new());
+
+        let err = dispatch_batch(
+            rows,
+            |id, _routing_key, _payload| {
+                published.lock().unwrap().push(id);
+                async { Ok(ConfirmationDisposition::Reconnect) }
+            },
+            |id| {
+                dispatched.lock().unwrap().push(id);
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect_err("reconnect disposition should stop batch with error");
+
+        assert!(err.should_reconnect());
+        assert_eq!(*published.lock().unwrap(), vec![id1]);
+        assert!(dispatched.lock().unwrap().is_empty());
     }
 }
