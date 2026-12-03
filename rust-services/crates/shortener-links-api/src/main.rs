@@ -276,40 +276,99 @@ async fn delete_link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn backfill(State(state): State<AppState>) -> Result<Json<BackfillResponse>, ProblemDetails> {
-    let links = sqlx::query_as::<_, BackfillLinkRow>(
-        "SELECT code, destination_url, created_at, expires_at, owner_id FROM links",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ProblemDetails::new(StatusCode::INTERNAL_SERVER_ERROR, "Database error", Some(e.to_string())))?;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BackfillOutboxEntry {
+    id: Uuid,
+    payload: String,
+    occurred_at: DateTime<Utc>,
+}
 
-    let mut count = 0;
-    for link in links {
-        let now = Utc::now();
-        let event = LinkCreated {
-            event_id: Uuid::new_v4(),
-            code: link.code,
-            url: link.destination_url,
-            expires_at: link.expires_at,
-            occurred_at: link.created_at,
-            owner_id: link.owner_id,
-        };
-        let payload = serde_json::to_string(&event).unwrap();
-        sqlx::query(
-            "INSERT INTO outbox_messages (id, type, payload, occurred_at) VALUES ($1, $2, $3, $4)",
+fn db_error(err: sqlx::Error) -> ProblemDetails {
+    ProblemDetails::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Database error",
+        Some(err.to_string()),
+    )
+}
+
+fn build_backfill_outbox_entries(
+    links: Vec<BackfillLinkRow>,
+) -> Result<Vec<BackfillOutboxEntry>, serde_json::Error> {
+    links
+        .into_iter()
+        .map(|link| {
+            let event_id = Uuid::new_v4();
+            let occurred_at = link.created_at;
+            let event = LinkCreated {
+                event_id,
+                code: link.code,
+                url: link.destination_url,
+                expires_at: link.expires_at,
+                occurred_at,
+                owner_id: link.owner_id,
+            };
+            let payload = serde_json::to_string(&event)?;
+            Ok(BackfillOutboxEntry {
+                id: event_id,
+                payload,
+                occurred_at,
+            })
+        })
+        .collect()
+}
+
+async fn backfill(State(state): State<AppState>) -> Result<Json<BackfillResponse>, ProblemDetails> {
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+
+    // Hold FOR SHARE locks across the read+insert transaction and stamp outbox
+    // rows with link.created_at so a concurrent DELETE either commits before the
+    // read (excluding the deleted link) or waits until LinkCreated is committed
+    // with an earlier occurred_at than LinkDeleted.
+    let links = sqlx::query_as::<_, BackfillLinkRow>(
+        "SELECT code, destination_url, created_at, expires_at, owner_id FROM links ORDER BY code FOR SHARE",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_error)?;
+
+    let entries = build_backfill_outbox_entries(links).map_err(|e| {
+        ProblemDetails::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Serialization error",
+            Some(e.to_string()),
         )
-        .bind(Uuid::new_v4())
-        .bind("LinkCreated")
-        .bind(payload)
-        .bind(now)
-        .execute(&state.pool)
+    })?;
+    let backfilled = entries.len();
+
+    if !entries.is_empty() {
+        let mut ids = Vec::with_capacity(backfilled);
+        let mut payloads = Vec::with_capacity(backfilled);
+        let mut occurred_ats = Vec::with_capacity(backfilled);
+
+        for entry in entries {
+            ids.push(entry.id);
+            payloads.push(entry.payload);
+            occurred_ats.push(entry.occurred_at);
+        }
+
+        sqlx::query(
+            r#"
+            INSERT INTO outbox_messages (id, type, payload, occurred_at)
+            SELECT id, 'LinkCreated', payload, occurred_at
+            FROM UNNEST($1::uuid[], $2::text[], $3::timestamptz[]) AS t(id, payload, occurred_at)
+            "#,
+        )
+        .bind(ids)
+        .bind(payloads)
+        .bind(occurred_ats)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| ProblemDetails::new(StatusCode::INTERNAL_SERVER_ERROR, "Database error", Some(e.to_string())))?;
-        count += 1;
+        .map_err(db_error)?;
     }
 
-    Ok(Json(BackfillResponse { backfilled: count }))
+    tx.commit().await.map_err(db_error)?;
+
+    Ok(Json(BackfillResponse { backfilled }))
 }
 
 async fn try_insert_link(
@@ -373,4 +432,80 @@ fn extract_header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_backfill_outbox_entries_uses_link_created_at_for_occurred_at() {
+        let created_at = DateTime::parse_from_rfc3339("2025-01-15T10:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let expires_at = Some(
+            DateTime::parse_from_rfc3339("2026-01-15T10:30:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        );
+
+        let entries = build_backfill_outbox_entries(vec![BackfillLinkRow {
+            code: "abc1234".to_string(),
+            destination_url: "https://example.com/target".to_string(),
+            created_at,
+            expires_at,
+            owner_id: Some("user-42".to_string()),
+        }])
+        .expect("backfill serialization should succeed");
+
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.occurred_at, created_at);
+
+        let decoded: LinkCreated =
+            serde_json::from_str(&entry.payload).expect("payload should deserialize");
+        assert_eq!(decoded.event_id, entry.id);
+        assert_eq!(decoded.code, "abc1234");
+        assert_eq!(decoded.url, "https://example.com/target");
+        assert_eq!(decoded.expires_at, expires_at);
+        assert_eq!(decoded.occurred_at, created_at);
+        assert_eq!(decoded.owner_id.as_deref(), Some("user-42"));
+    }
+
+    #[test]
+    fn build_backfill_outbox_entries_handles_empty_and_multiple_rows() {
+        assert!(build_backfill_outbox_entries(Vec::new())
+            .expect("empty input should succeed")
+            .is_empty());
+
+        let t1 = DateTime::parse_from_rfc3339("2025-02-01T08:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t2 = DateTime::parse_from_rfc3339("2025-02-02T09:15:30Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let entries = build_backfill_outbox_entries(vec![
+            BackfillLinkRow {
+                code: "first01".to_string(),
+                destination_url: "https://example.com/1".to_string(),
+                created_at: t1,
+                expires_at: None,
+                owner_id: None,
+            },
+            BackfillLinkRow {
+                code: "second2".to_string(),
+                destination_url: "https://example.com/2".to_string(),
+                created_at: t2,
+                expires_at: None,
+                owner_id: Some("owner-2".to_string()),
+            },
+        ])
+        .expect("multiple rows should serialize");
+
+        assert_eq!(entries.len(), 2);
+        assert_ne!(entries[0].id, entries[1].id);
+        assert_eq!(entries[0].occurred_at, t1);
+        assert_eq!(entries[1].occurred_at, t2);
+    }
 }
