@@ -1,8 +1,13 @@
-import { Component, OnInit } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { CommonModule, DatePipe } from '@angular/common';
-import { ActivatedRoute } from '@angular/router';
-import { AnalyticsService, AnalyticsResponse, DailyClicksResponse } from '../../services/analytics.service';
+import { EMPTY, catchError, map, switchMap } from 'rxjs';
+import {
+  AnalyticsService,
+  AnalyticsResponse,
+  DailyClicksResponse,
+} from '../../services/analytics.service';
 
 @Component({
   selector: 'app-analytics',
@@ -11,6 +16,9 @@ import { AnalyticsService, AnalyticsResponse, DailyClicksResponse } from '../../
   styleUrls: ['./analytics.component.scss'],
 })
 export class AnalyticsComponent implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly cdr = inject(ChangeDetectorRef);
+
   code = '';
   stats: AnalyticsResponse | null = null;
   loading = false;
@@ -22,29 +30,41 @@ export class AnalyticsComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
-    this.code = this.route.snapshot.paramMap.get('code') ?? '';
-    if (this.code) {
-      this.loadStats();
-    }
-  }
+    this.route.paramMap
+      .pipe(
+        map((params) => params.get('code') ?? ''),
+        switchMap((code) => {
+          this.code = code;
+          this.stats = null;
+          this.error = '';
 
-  private loadStats(): void {
-    this.loading = true;
-    this.error = '';
+          if (!code) {
+            this.loading = false;
+            this.cdr.markForCheck();
+            return EMPTY;
+          }
 
-    this.analyticsService.getStats(this.code).subscribe({
-      next: (data) => {
+          this.loading = true;
+          this.cdr.markForCheck();
+          return this.analyticsService.getStats(code).pipe(
+            catchError((err) => {
+              this.error =
+                err.status === 404
+                  ? `No analytics found for code "${code}".`
+                  : err.error?.title || 'Failed to load analytics.';
+              this.loading = false;
+              this.cdr.markForCheck();
+              return EMPTY;
+            }),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((data) => {
         this.stats = data;
         this.loading = false;
-      },
-      error: (err) => {
-        this.error =
-          err.status === 404
-            ? `No analytics found for code "${this.code}".`
-            : err.error?.title || 'Failed to load analytics.';
-        this.loading = false;
-      },
-    });
+        this.cdr.markForCheck();
+      });
   }
 
   get peakDay(): DailyClicksResponse | null {
