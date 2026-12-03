@@ -6,12 +6,12 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Shortener.Gateway.Auth;
-using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Transforms;
 
 namespace Shortener.Gateway.UnitTests.Auth;
@@ -127,6 +127,51 @@ public class GatewayPipelineTests : IAsyncLifetime
         Assert.Null(captured.UserIdHeader);
     }
 
+    /// <summary>Verifies authenticated POST /api/links/backfill is rejected with 405 and never forwarded.</summary>
+    [Fact]
+    public async Task GatewayPipeline_PostLinksBackfillWithValidJwt_Returns405AndDoesNotForward()
+    {
+        var token = CreateSignedJwt(new Dictionary<string, object> { ["sub"] = "alice-123" });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/links/backfill");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var response = await _gatewayClient.SendAsync(request);
+
+        // links-write only matches exact /api/links; links-read matches /api/links/{**remainder}
+        // for GET/DELETE, so ASP.NET Core routing rejects POST /api/links/backfill with 405
+        // before auth or YARP forwarding ever runs.
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Empty(_capturedRequests);
+    }
+
+    /// <summary>Verifies unauthenticated POST /api/links/backfill is rejected with 405 and never forwarded.</summary>
+    [Fact]
+    public async Task GatewayPipeline_PostLinksBackfillWithoutToken_Returns405AndDoesNotForward()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/links/backfill");
+
+        using var response = await _gatewayClient.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Empty(_capturedRequests);
+    }
+
+    /// <summary>Verifies authenticated POST /api/links forwards to /links with X-User-Id.</summary>
+    [Fact]
+    public async Task GatewayPipeline_PostLinksWithValidJwt_ForwardsToLinksWithXUserId()
+    {
+        var token = CreateSignedJwt(new Dictionary<string, object> { ["sub"] = "alice-create" });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/links");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var response = await _gatewayClient.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var captured = Assert.Single(_capturedRequests);
+        Assert.Equal("/links", captured.Path);
+        Assert.Equal("alice-create", captured.UserIdHeader);
+    }
+
     private async Task<WebApplication> StartDownstreamStubAsync()
     {
         var builder = WebApplication.CreateBuilder();
@@ -160,62 +205,28 @@ public class GatewayPipelineTests : IAsyncLifetime
         builder.Services.AddAuthorization(GatewaySecurityConfiguration.ConfigureAuthorization);
         builder.Services.AddRateLimiter(GatewaySecurityConfiguration.ConfigureRateLimiter);
 
-        RouteConfig[] routes =
-        [
-            new RouteConfig
-            {
-                RouteId = "links-write",
-                ClusterId = "downstream",
-                Order = 1,
-                AuthorizationPolicy = "Default",
-                RateLimiterPolicy = GatewaySecurityConfiguration.CreateLinkRateLimitPolicy,
-                Match = new RouteMatch
-                {
-                    Path = "/api/links/{**remainder}",
-                    Methods = ["POST"],
-                },
-                Transforms = [new Dictionary<string, string> { ["PathRemovePrefix"] = "/api" }],
-            },
-            new RouteConfig
-            {
-                RouteId = "links-read",
-                ClusterId = "downstream",
-                Order = 1,
-                AuthorizationPolicy = "Default",
-                Match = new RouteMatch
-                {
-                    Path = "/api/links/{**remainder}",
-                    Methods = ["GET", "DELETE"],
-                },
-                Transforms = [new Dictionary<string, string> { ["PathRemovePrefix"] = "/api" }],
-            },
-            new RouteConfig
-            {
-                RouteId = "redirect",
-                ClusterId = "downstream",
-                Order = 100,
-                AuthorizationPolicy = "Anonymous",
-                Match = new RouteMatch
-                {
-                    Path = "/{**catch-all}",
-                },
-            },
-        ];
+        var baseConfig = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: false)
+            .Build();
 
-        ClusterConfig[] clusters =
-        [
-            new ClusterConfig
+        // Point every configured YARP cluster at the in-process downstream stub
+        // so tests exercise the exact route definitions from Shortener.Gateway/appsettings.json.
+        var clusterOverrides = new Dictionary<string, string?>();
+        foreach (var cluster in baseConfig.GetSection("ReverseProxy:Clusters").GetChildren())
+        {
+            foreach (var destination in cluster.GetSection("Destinations").GetChildren())
             {
-                ClusterId = "downstream",
-                Destinations = new Dictionary<string, DestinationConfig>
-                {
-                    ["default"] = new DestinationConfig { Address = downstreamBaseAddress },
-                },
-            },
-        ];
+                clusterOverrides[$"ReverseProxy:Clusters:{cluster.Key}:Destinations:{destination.Key}:Address"] =
+                    downstreamBaseAddress;
+            }
+        }
+
+        builder.Configuration.AddConfiguration(baseConfig);
+        builder.Configuration.AddInMemoryCollection(clusterOverrides);
 
         builder.Services.AddReverseProxy()
-            .LoadFromMemory(routes, clusters)
+            .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
             .AddTransforms(context =>
                 context.AddRequestTransform(GatewaySecurityConfiguration.ApplyUserIdHeaderAsync));
 

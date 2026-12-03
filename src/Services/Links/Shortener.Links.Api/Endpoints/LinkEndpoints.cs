@@ -74,11 +74,36 @@ public static class LinkEndpoints
             : Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Link not found");
     }
 
-    private static async Task<IResult> BackfillAsync(BackfillOutboxHandler handler, CancellationToken cancellationToken)
+    private static async Task<IResult> BackfillAsync(
+        HttpRequest httpRequest,
+        BackfillOutboxHandler handler,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
     {
+        // Internal ops endpoint only: reject requests carrying gateway user identity
+        // or proxy-forwarding headers so public/proxied user traffic cannot trigger
+        // full-database outbox replay even if a proxy route is misconfigured.
+        if (IsGatewayProxiedRequest(httpRequest))
+        {
+            var logger = loggerFactory.CreateLogger(typeof(LinkEndpoints).FullName!);
+            logger.LogWarning(
+                "Rejected backfill request carrying gateway/proxy headers from {RemoteIp}",
+                httpRequest.HttpContext.Connection.RemoteIpAddress);
+
+            return Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Backfill is restricted to direct internal calls");
+        }
+
         var count = await handler.HandleAsync(cancellationToken);
         return Results.Ok(new BackfillResponse(count));
     }
+
+    private static bool IsGatewayProxiedRequest(HttpRequest request) =>
+        request.Headers.ContainsKey("X-User-Id") ||
+        request.Headers.ContainsKey("X-Forwarded-For") ||
+        request.Headers.ContainsKey("X-Forwarded-Host") ||
+        request.Headers.ContainsKey("X-Forwarded-Proto");
 
     // The Location header (set by Results.Created above) points at this
     // Links API's own GET /links/{code} resource. ShortUrl is the public,
