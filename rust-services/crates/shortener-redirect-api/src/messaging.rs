@@ -1,6 +1,6 @@
 use std::{future::Future, pin::Pin, time::Duration};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use lapin::{
     options::{
@@ -28,6 +28,33 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 
 pub fn readmodel_key(code: &str) -> String {
     format!("readmodel:link:{code}")
+}
+
+/// Computes the Redis `SET EX` TTL in whole seconds for an expiring link at `now`.
+///
+/// Returns `None` when `expires_at <= now` (already expired, so any stale entry
+/// must be deleted). Positive sub-second remaining lifetimes are rounded up to
+/// at least `1` second because `SET EX` only accepts positive integer seconds
+/// and truncating toward zero would prematurely delete valid links.
+fn compute_readmodel_ttl_seconds(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<u64> {
+    if expires_at <= now {
+        return None;
+    }
+
+    // `expires_at > now` guarantees a positive delta; clamp on `u64` overflow
+    // and round fractional seconds up so positive sub-second TTLs stay >= 1s.
+    match (expires_at - now).to_std() {
+        Ok(remaining) => {
+            let secs = remaining.as_secs();
+            let rounded = if remaining.subsec_nanos() > 0 {
+                secs.saturating_add(1)
+            } else {
+                secs
+            };
+            Some(rounded.max(1))
+        }
+        Err(_) => Some(u64::MAX),
+    }
 }
 
 trait ForwardSession: Send {
@@ -319,11 +346,13 @@ async fn consume_loop(
                     let event: LinkCreated = serde_json::from_slice(&delivery.data)?;
                     let key = readmodel_key(&event.code);
                     if let Some(expires_at) = event.expires_at {
-                        let remaining = (expires_at - Utc::now()).num_seconds();
-                        if remaining <= 0 {
-                            let _: () = redis.del(&key).await?;
-                        } else {
-                            let _: () = redis.set_ex(&key, &event.url, remaining as u64).await?;
+                        match compute_readmodel_ttl_seconds(expires_at, Utc::now()) {
+                            Some(ttl_seconds) => {
+                                let _: () = redis.set_ex(&key, &event.url, ttl_seconds).await?;
+                            }
+                            None => {
+                                let _: () = redis.del(&key).await?;
+                            }
                         }
                     } else {
                         let _: () = redis.set(&key, &event.url).await?;
@@ -583,5 +612,64 @@ mod tests {
 
         assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn compute_readmodel_ttl_seconds_expired_returns_none() {
+        let now = Utc::now();
+
+        assert_eq!(
+            compute_readmodel_ttl_seconds(now - chrono::Duration::seconds(5), now),
+            None
+        );
+        assert_eq!(
+            compute_readmodel_ttl_seconds(now - chrono::Duration::milliseconds(1), now),
+            None
+        );
+        assert_eq!(compute_readmodel_ttl_seconds(now, now), None);
+    }
+
+    #[test]
+    fn compute_readmodel_ttl_seconds_sub_second_positive_rounds_up_to_one_second() {
+        let now = Utc::now();
+
+        for ms in [1_i64, 500, 999] {
+            let expires_at = now + chrono::Duration::milliseconds(ms);
+            assert_eq!(compute_readmodel_ttl_seconds(expires_at, now), Some(1));
+        }
+
+        let sub_ms = now + chrono::Duration::microseconds(500);
+        assert_eq!(compute_readmodel_ttl_seconds(sub_ms, now), Some(1));
+    }
+
+    #[test]
+    fn compute_readmodel_ttl_seconds_exact_and_fractional_seconds_round_up() {
+        let now = Utc::now();
+
+        assert_eq!(
+            compute_readmodel_ttl_seconds(now + chrono::Duration::seconds(1), now),
+            Some(1)
+        );
+        assert_eq!(
+            compute_readmodel_ttl_seconds(now + chrono::Duration::milliseconds(1001), now),
+            Some(2)
+        );
+        assert_eq!(
+            compute_readmodel_ttl_seconds(now + chrono::Duration::seconds(60), now),
+            Some(60)
+        );
+    }
+
+    #[test]
+    fn compute_readmodel_ttl_seconds_over_24_hours_preserves_full_remaining_ttl() {
+        let now = Utc::now();
+        // Unlike M1's CacheAsideLinkResolver, the M3 read model is the sole source
+        // of truth for Redirect and must not artificially cap TTLs at 24 hours.
+        let expires_at = now + chrono::Duration::hours(48);
+
+        assert_eq!(
+            compute_readmodel_ttl_seconds(expires_at, now),
+            Some(48 * 3600)
+        );
     }
 }
