@@ -1,6 +1,5 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { OAuthService } from 'angular-oauth2-oidc';
+import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../environments/environment';
 
@@ -21,19 +20,10 @@ export interface CreateLinkRequest {
 export class LinkService {
   private readonly base = `${environment.apiBase}/links`;
 
-  constructor(private http: HttpClient, private oauth: OAuthService) {}
-
-  private get headers(): HttpHeaders {
-    return new HttpHeaders({
-      Authorization: `Bearer ${this.oauth.getAccessToken()}`,
-      'Content-Type': 'application/json',
-    });
-  }
+  constructor(private http: HttpClient) {}
 
   create(req: CreateLinkRequest): Observable<LinkResponse> {
-    return this.http.post<LinkResponse>(this.base, req, {
-      headers: this.headers,
-    });
+    return this.http.post<LinkResponse>(this.base, req);
   }
 
   private itemUrl(code: string): string {
@@ -42,14 +32,10 @@ export class LinkService {
   }
 
   get(code: string): Observable<LinkResponse> {
-    return this.http.get<LinkResponse>(this.itemUrl(code), {
-      headers: this.headers,
-    });
+    return this.http.get<LinkResponse>(this.itemUrl(code));
   }
 
   delete(code: string): Observable<void> {
-    return this.http.delete<void>(this.itemUrl(code), {
-      headers: this.headers,
-    });
+    return this.http.delete<void>(this.itemUrl(code));
   }
 }

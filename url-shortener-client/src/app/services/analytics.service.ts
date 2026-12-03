@@ -1,6 +1,5 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { OAuthService } from 'angular-oauth2-oidc';
+import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../environments/environment';
 
@@ -19,18 +18,10 @@ export interface AnalyticsResponse {
 export class AnalyticsService {
   private readonly base = `${environment.apiBase}/analytics`;
 
-  constructor(private http: HttpClient, private oauth: OAuthService) {}
-
-  private get headers(): HttpHeaders {
-    return new HttpHeaders({
-      Authorization: `Bearer ${this.oauth.getAccessToken()}`,
-    });
-  }
+  constructor(private http: HttpClient) {}
 
   getStats(code: string): Observable<AnalyticsResponse> {
     // Encode the path segment so ?, #, /, %, and whitespace cannot inject queries or alter path routing.
-    return this.http.get<AnalyticsResponse>(`${this.base}/${encodeURIComponent(code)}`, {
-      headers: this.headers,
-    });
+    return this.http.get<AnalyticsResponse>(`${this.base}/${encodeURIComponent(code)}`);
   }
 }

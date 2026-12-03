@@ -1,14 +1,11 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { OAuthService } from 'angular-oauth2-oidc';
-import { vi } from 'vitest';
 import { LinkResponse, LinkService } from './link.service';
 
 describe('LinkService', () => {
   let service: LinkService;
   let httpTesting: HttpTestingController;
-  let oauthMock: { getAccessToken: ReturnType<typeof vi.fn> };
 
   const stubLink: LinkResponse = {
     code: 'abc1234',
@@ -18,17 +15,8 @@ describe('LinkService', () => {
   };
 
   beforeEach(() => {
-    oauthMock = {
-      getAccessToken: vi.fn().mockReturnValue('test-token'),
-    };
-
     TestBed.configureTestingModule({
-      providers: [
-        LinkService,
-        provideHttpClient(),
-        provideHttpClientTesting(),
-        { provide: OAuthService, useValue: oauthMock },
-      ],
+      providers: [LinkService, provideHttpClient(), provideHttpClientTesting()],
     });
 
     service = TestBed.inject(LinkService);
@@ -39,13 +27,12 @@ describe('LinkService', () => {
     httpTesting.verify();
   });
 
-  it('get_WhenCodeIsPlain_RequestsSingleSegmentWithBearerToken', () => {
+  it('get_WhenCodeIsPlain_RequestsSingleSegment', () => {
     let response: LinkResponse | undefined;
     service.get('abc1234').subscribe((res) => (response = res));
 
     const req = httpTesting.expectOne('/api/links/abc1234');
     expect(req.request.method).toBe('GET');
-    expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
     req.flush(stubLink);
 
     expect(response).toEqual(stubLink);
@@ -79,7 +66,6 @@ describe('LinkService', () => {
 
     const req = httpTesting.expectOne(expectedUrl);
     expect(req.request.method).toBe('DELETE');
-    expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
     req.flush(null);
   });
 });

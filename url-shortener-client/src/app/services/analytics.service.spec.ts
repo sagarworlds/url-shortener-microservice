@@ -1,14 +1,11 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { OAuthService } from 'angular-oauth2-oidc';
-import { vi } from 'vitest';
 import { AnalyticsResponse, AnalyticsService } from './analytics.service';
 
 describe('AnalyticsService', () => {
   let service: AnalyticsService;
   let httpTesting: HttpTestingController;
-  let oauthMock: { getAccessToken: ReturnType<typeof vi.fn> };
 
   const stubStats: AnalyticsResponse = {
     code: 'abc1234',
@@ -17,17 +14,8 @@ describe('AnalyticsService', () => {
   };
 
   beforeEach(() => {
-    oauthMock = {
-      getAccessToken: vi.fn().mockReturnValue('test-token'),
-    };
-
     TestBed.configureTestingModule({
-      providers: [
-        AnalyticsService,
-        provideHttpClient(),
-        provideHttpClientTesting(),
-        { provide: OAuthService, useValue: oauthMock },
-      ],
+      providers: [AnalyticsService, provideHttpClient(), provideHttpClientTesting()],
     });
 
     service = TestBed.inject(AnalyticsService);
@@ -38,13 +26,12 @@ describe('AnalyticsService', () => {
     httpTesting.verify();
   });
 
-  it('getStats_WhenCodeIsPlain_RequestsSingleSegmentWithBearerToken', () => {
+  it('getStats_WhenCodeIsPlain_RequestsSingleSegment', () => {
     let response: AnalyticsResponse | undefined;
     service.getStats('abc1234').subscribe((res) => (response = res));
 
     const req = httpTesting.expectOne('/api/analytics/abc1234');
     expect(req.request.method).toBe('GET');
-    expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
     req.flush(stubStats);
 
     expect(response).toEqual(stubStats);

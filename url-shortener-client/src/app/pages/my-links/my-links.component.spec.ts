@@ -1,9 +1,11 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { vi } from 'vitest';
 import { MyLinksComponent } from './my-links.component';
 import { LinkResponse, LinkService } from '../../services/link.service';
+import { SESSION_EXPIRED_MESSAGE } from '../../utils/http-error.util';
 
 describe('MyLinksComponent', () => {
   let fixture: ComponentFixture<MyLinksComponent>;
@@ -148,6 +150,18 @@ describe('MyLinksComponent', () => {
       expect(component.loading).toBe(false);
     });
 
+    it('sets session expired message and clears loading when lookup fails with 401 and empty body', () => {
+      linkServiceMock.get.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized', error: null })),
+      );
+      component.lookupCode = 'abc1234';
+
+      component.lookup();
+
+      expect(component.loading).toBe(false);
+      expect(component.error).toBe(SESSION_EXPIRED_MESSAGE);
+    });
+
     it('keeps lookup stream active after an error for subsequent searches', () => {
       linkServiceMock.get
         .mockReturnValueOnce(throwError(() => ({ status: 404 })))
@@ -263,6 +277,19 @@ describe('MyLinksComponent', () => {
       expect(component.lookedUpLink).toBeNull();
       expect(component.lookupCode).toBe('');
       expect(host.querySelector('.error-banner')).toBeNull();
+    });
+
+    it('sets session expired message and resets delete state on 401 with empty body', () => {
+      linkServiceMock.delete.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized', error: null })),
+      );
+      component.deleteCode = 'abc1234';
+
+      component.doDelete();
+
+      expect(component.deleting).toBe(false);
+      expect(component.deleteCode).toBe('');
+      expect(component.error).toBe(SESSION_EXPIRED_MESSAGE);
     });
   });
 });

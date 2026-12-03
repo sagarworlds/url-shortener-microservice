@@ -8,6 +8,7 @@ import {
   AnalyticsResponse,
   DailyClicksResponse,
 } from '../../services/analytics.service';
+import { getApiErrorMessage } from '../../utils/http-error.util';
 
 @Component({
   selector: 'app-analytics',
@@ -48,10 +49,11 @@ export class AnalyticsComponent implements OnInit {
           this.cdr.markForCheck();
           return this.analyticsService.getStats(code).pipe(
             catchError((err) => {
-              this.error =
-                err.status === 404
-                  ? `No analytics found for code "${code}".`
-                  : err.error?.title || 'Failed to load analytics.';
+              this.error = getApiErrorMessage(
+                err,
+                'Failed to load analytics.',
+                `No analytics found for code "${code}".`,
+              );
               this.loading = false;
               this.cdr.markForCheck();
               return EMPTY;
