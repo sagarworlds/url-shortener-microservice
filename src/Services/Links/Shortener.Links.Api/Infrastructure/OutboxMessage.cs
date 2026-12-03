@@ -22,6 +22,9 @@ internal sealed class OutboxMessage
     /// <summary>The id of the event this row carries (its own <c>EventId</c>).</summary>
     public Guid Id { get; }
 
+    /// <summary>Database-assigned monotonic sequence number used to preserve causal dispatch order.</summary>
+    public long SequenceNumber { get; private set; }
+
     /// <summary>The event's CLR type name, used to pick the routing key when dispatching.</summary>
     public string Type { get; }
 
@@ -49,4 +52,13 @@ internal sealed class OutboxMessage
     /// <summary>Marks this row as successfully published.</summary>
     /// <param name="dispatchedAt">When it was published.</param>
     public void MarkDispatched(DateTimeOffset dispatchedAt) => DispatchedAt = dispatchedAt;
+
+    /// <summary>Assigns a sequence number in unit tests that bypass database identity generation.</summary>
+    /// <param name="sequenceNumber">The monotonic sequence number.</param>
+    /// <returns>This message instance for fluent test setup.</returns>
+    internal OutboxMessage WithSequenceNumber(long sequenceNumber)
+    {
+        SequenceNumber = sequenceNumber;
+        return this;
+    }
 }

@@ -239,18 +239,22 @@ public sealed class OutboxDispatcher : BackgroundService
         Task SaveChangesAsync(CancellationToken cancellationToken);
     }
 
-    private sealed class EfOutboxSession(IServiceScopeFactory scopeFactory) : IOutboxSession
+    internal sealed class EfOutboxSession(IServiceScopeFactory scopeFactory) : IOutboxSession
     {
         private readonly IServiceScope _scope = scopeFactory.CreateScope();
         private LinksDbContext DbContext => _scope.ServiceProvider.GetRequiredService<LinksDbContext>();
 
         public async Task<IReadOnlyList<OutboxMessage>> LoadPendingAsync(int batchSize, CancellationToken cancellationToken) =>
-            await DbContext.OutboxMessages
-                .Where(message => message.DispatchedAt == null)
-                .OrderBy(message => message.OccurredAt)
-                .ThenBy(message => message.Id)
-                .Take(batchSize)
+            await QueryPending(DbContext.OutboxMessages, batchSize)
                 .ToListAsync(cancellationToken);
+
+        // Order strictly by database-assigned SequenceNumber rather than OccurredAt + random EventId
+        // so events produced within the same clock tick or under clock skew are never reordered.
+        internal static IQueryable<OutboxMessage> QueryPending(IQueryable<OutboxMessage> messages, int batchSize) =>
+            messages
+                .Where(message => message.DispatchedAt == null)
+                .OrderBy(message => message.SequenceNumber)
+                .Take(batchSize);
 
         public Task SaveChangesAsync(CancellationToken cancellationToken) =>
             DbContext.SaveChangesAsync(cancellationToken);
