@@ -45,4 +45,21 @@ public class OutboxMessageTests
 
         Assert.Equal(dispatchedAt, message.DispatchedAt);
     }
+
+    [Fact]
+    public void ForAndMarkDispatched_NonUtcTimestamps_NormalizesToUtcPreservingInstant()
+    {
+        var occurredAt = DateTimeOffset.Parse("2026-06-15T12:00:00+05:30");
+        var dispatchedAt = DateTimeOffset.Parse("2026-06-15T12:05:00-04:00");
+        var createdEvent = new LinkCreated(Guid.NewGuid(), "aB3xY9z", "https://example.com", null, occurredAt);
+
+        var message = OutboxMessage.For(createdEvent);
+        message.MarkDispatched(dispatchedAt);
+
+        Assert.Equal(TimeSpan.Zero, message.OccurredAt.Offset);
+        Assert.Equal(occurredAt.ToUniversalTime(), message.OccurredAt);
+        Assert.NotNull(message.DispatchedAt);
+        Assert.Equal(TimeSpan.Zero, message.DispatchedAt.Value.Offset);
+        Assert.Equal(dispatchedAt.ToUniversalTime(), message.DispatchedAt.Value);
+    }
 }

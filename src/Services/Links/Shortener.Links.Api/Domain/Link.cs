@@ -7,16 +7,17 @@ public sealed class Link
     /// <param name="id">The link's unique identifier.</param>
     /// <param name="code">The short code.</param>
     /// <param name="destinationUrl">The URL the code redirects to.</param>
-    /// <param name="createdAt">When the link was created.</param>
-    /// <param name="expiresAt">When the link stops resolving, or <see langword="null"/> if it never expires.</param>
+    /// <param name="createdAt">When the link was created (normalized to UTC).</param>
+    /// <param name="expiresAt">When the link stops resolving (normalized to UTC), or <see langword="null"/> if it never expires.</param>
     /// <param name="ownerId">The identity of the user who created this link, or <see langword="null"/> for pre-auth links.</param>
     public Link(Guid id, ShortCode code, DestinationUrl destinationUrl, DateTimeOffset createdAt, DateTimeOffset? expiresAt, string? ownerId = null)
     {
         Id = id;
         Code = code;
         DestinationUrl = destinationUrl;
-        CreatedAt = createdAt;
-        ExpiresAt = expiresAt;
+        // Npgsql requires Offset == TimeSpan.Zero for PostgreSQL timestamptz columns.
+        CreatedAt = createdAt.ToUniversalTime();
+        ExpiresAt = expiresAt?.ToUniversalTime();
         OwnerId = ownerId;
     }
 

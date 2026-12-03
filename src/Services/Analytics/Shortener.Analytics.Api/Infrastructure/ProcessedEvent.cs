@@ -10,5 +10,5 @@ internal sealed class ProcessedEvent(Guid eventId, DateTimeOffset processedAt)
 {
     public Guid EventId { get; } = eventId;
 
-    public DateTimeOffset ProcessedAt { get; } = processedAt;
+    public DateTimeOffset ProcessedAt { get; } = processedAt.ToUniversalTime();
 }
