@@ -13,7 +13,7 @@
       class="form-control"
       (keydown.enter)="lookup()"
     />
-    <button class="btn btn-outline" (click)="lookup()" [disabled]="!lookupCode">
+    <button class="btn btn-outline" (click)="lookup()" [disabled]="loading || !lookupCode.trim()">
       Search
     </button>
   </div>
@@ -48,7 +48,7 @@
         <button class="btn btn-danger" (click)="doDelete()" [disabled]="deleting">
           {{ deleting ? 'Deleting…' : 'Yes, Delete' }}
         </button>
-        <button class="btn btn-ghost" (click)="cancelDelete()">Cancel</button>
+        <button class="btn btn-ghost" (click)="cancelDelete()" [disabled]="deleting">Cancel</button>
       </div>
     </div>
   </div>

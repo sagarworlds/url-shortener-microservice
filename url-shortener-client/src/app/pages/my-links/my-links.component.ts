@@ -1,8 +1,9 @@
-import { Component } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { ChangeDetectorRef, Component, DestroyRef, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterLink, Router } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { EMPTY, Subject, catchError, switchMap, tap } from 'rxjs';
 import { LinkService, LinkResponse } from '../../services/link.service';
 
 @Component({
@@ -19,51 +20,80 @@ export class MyLinksComponent {
   deleteCode = '';
   deleting = false;
 
-  constructor(private linkService: LinkService, private router: Router) {}
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly lookupRequests$ = new Subject<string>();
+
+  constructor(private linkService: LinkService, private router: Router) {
+    this.lookupRequests$
+      .pipe(
+        switchMap((code) =>
+          this.linkService.get(code).pipe(
+            tap((link) => {
+              this.lookedUpLink = link;
+              this.loading = false;
+              this.cdr.markForCheck();
+            }),
+            catchError((err) => {
+              this.error =
+                err.status === 404
+                  ? `No link found with code "${code}".`
+                  : err.error?.title || 'Failed to look up link.';
+              this.loading = false;
+              this.cdr.markForCheck();
+              return EMPTY;
+            }),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe();
+  }
 
   lookup(): void {
-    if (!this.lookupCode.trim()) return;
+    const code = this.lookupCode.trim();
+    if (!code) return;
     this.loading = true;
     this.error = '';
     this.lookedUpLink = null;
-
-    this.linkService.get(this.lookupCode.trim()).subscribe({
-      next: (link) => {
-        this.lookedUpLink = link;
-        this.loading = false;
-      },
-      error: (err) => {
-        this.error =
-          err.status === 404
-            ? `No link found with code "${this.lookupCode}".`
-            : err.error?.title || 'Failed to look up link.';
-        this.loading = false;
-      },
-    });
+    this.cdr.markForCheck();
+    this.lookupRequests$.next(code);
   }
 
   confirmDelete(code: string): void {
+    if (this.deleting) return;
     this.deleteCode = code;
+    this.cdr.markForCheck();
   }
 
   cancelDelete(): void {
+    if (this.deleting) return;
     this.deleteCode = '';
+    this.cdr.markForCheck();
   }
 
   doDelete(): void {
+    if (this.deleting || !this.deleteCode) return;
     this.deleting = true;
-    this.linkService.delete(this.deleteCode).subscribe({
-      next: () => {
-        this.deleting = false;
-        this.deleteCode = '';
-        this.lookedUpLink = null;
-        this.lookupCode = '';
-      },
-      error: (err) => {
-        this.error = err.error?.title || 'Failed to delete link.';
-        this.deleting = false;
-        this.deleteCode = '';
-      },
-    });
+    this.error = '';
+    this.cdr.markForCheck();
+    this.linkService
+      .delete(this.deleteCode)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.deleting = false;
+          this.deleteCode = '';
+          this.lookedUpLink = null;
+          this.lookupCode = '';
+          this.cdr.markForCheck();
+        },
+        error: (err) => {
+          this.error = err.error?.title || 'Failed to delete link.';
+          this.deleting = false;
+          this.deleteCode = '';
+          this.cdr.markForCheck();
+        },
+      });
   }
 }
